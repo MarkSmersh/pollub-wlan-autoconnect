@@ -1,0 +1,34 @@
+name: Windows executable
+
+on:
+  push:
+    branches: [codex/windows-exe]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build Windows x64 release
+        run: cargo build --release --target x86_64-pc-windows-msvc
+      - name: Verify the executable
+        shell: pwsh
+        run: |
+          $exe = 'target/x86_64-pc-windows-msvc/release/pollub-wlan-autoconnect.exe'
+          & $exe --help
+          if ($LASTEXITCODE -ne 0) { throw 'Help command failed' }
+          $menu = ('0' | & $exe) -join "`n"
+          if ($LASTEXITCODE -ne 0 -or $menu -notmatch '1\. Start\s+2\. Accounts\s+3\. Config') {
+            throw 'The terminal menu did not open'
+          }
+          Get-FileHash -LiteralPath $exe -Algorithm SHA256 | Format-List
+      - name: Upload the executable
+        uses: actions/upload-artifact@v7
+        with:
+          path: target/x86_64-pc-windows-msvc/release/pollub-wlan-autoconnect.exe
+          archive: false
+          if-no-files-found: error

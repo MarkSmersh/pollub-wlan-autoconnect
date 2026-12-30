@@ -9,6 +9,7 @@ anyhow = "1"
 auto-launch = "0.6"
 dirs = "6"
 getrandom = "0.3"
+httpdate = "1"
 reqwest = "0.12.9"
 rpassword = "7"
 serde = { version = "1", features = ["derive"] }
@@ -17,7 +18,7 @@ tempfile = "3"
 tokio = { version = "1", features = ["macros", "rt", "time"] }
 
 [dev-dependencies]
-tokio = { version = "1", features = ["io-util", "net", "sync"] }
+tokio = { version = "1", features = ["io-util", "net", "sync", "test-util"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 keyring = { version = "3.6", features = ["sync-secret-service", "crypto-rust", "vendored"] }

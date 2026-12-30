@@ -135,7 +135,7 @@ pub fn randomize(store: &Store, network: &Network) -> Result<()> {
 
 pub fn randomize_if_enabled(store: &Store, network: &Network) -> Result<bool> {
     let _operation = lock(store)?;
-    if !store.load()?.auto_target().is_some_and(|current| current.same_connection(network)) {
+    if !store.load()?.auto_spoof_enabled_on(network) {
         return Ok(false);
     }
     change(store, network)?;

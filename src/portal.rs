@@ -1,15 +1,21 @@
-use std::{future::Future, time::Duration};
+use std::{
+    future::Future,
+    time::{Duration, SystemTime},
+};
 
 use anyhow::Result;
-use reqwest::Client;
+use reqwest::{header, Client, StatusCode};
+use tokio::time::Instant;
 
 use crate::{
     settings::{Credentials, Store},
-    spoof,
+    spoof::{self, Network},
 };
 
 const URL: &str = "http://packetfence.pollub/signup";
 const RETRY_DELAY: Duration = Duration::from_secs(5);
+const RATE_LIMIT_FALLBACK: Duration = Duration::from_secs(30);
+const AUTO_SPOOF_SETTINGS_INTERVAL: Duration = Duration::from_secs(1);
 const MAX_REJECTIONS: u8 = 20;
 
 #[cfg(test)]
@@ -66,6 +72,7 @@ async fn login_loop(
             status("Contacting the campus login portal");
             let mut rejections = 0;
             loop {
+                let mut next_retry = retry_delay;
                 match submit(client, url, &form).await {
                     Attempt::Accepted => {
                         rejections = 0;
@@ -75,6 +82,13 @@ async fn login_loop(
                         }
                     }
                     Attempt::Unavailable => status("Portal unavailable. Retrying"),
+                    Attempt::RateLimited(wait) => {
+                        next_retry = wait.max(retry_delay);
+                        status(&format!(
+                            "Portal rate limit reached. Retrying in {} seconds",
+                            next_retry.as_secs()
+                        ));
+                    }
                     Attempt::Rejected => {
                         rejections += 1;
                         if rejections == MAX_REJECTIONS {
@@ -83,7 +97,7 @@ async fn login_loop(
                         status("Portal did not accept the login. Retrying");
                     }
                 }
-                tokio::time::sleep(retry_delay).await;
+                tokio::time::sleep(next_retry).await;
             }
         } => result,
         _ = stop => Ok(()),
@@ -99,12 +113,28 @@ async fn after_login(store: &Store, status: &mut impl FnMut(&str)) -> Result<()>
 
     let delay = settings.spoof_delay_seconds();
     status(&format!("Registered. Auto-spoof in {delay} seconds"));
-    let until = tokio::time::Instant::now() + Duration::from_secs(delay.into());
-    tokio::time::sleep_until(until).await;
-    if spoof::randomize_if_enabled(store, target)? {
+    if wait_for_auto_spoof(store, target, Duration::from_secs(delay.into())).await?
+        && spoof::randomize_if_enabled(store, target)?
+    {
         status("Adapter address changed. Signing in again after reconnecting");
+    } else {
+        status("Auto-spoof settings changed. Resuming sign-in checks");
     }
     Ok(())
+}
+
+async fn wait_for_auto_spoof(store: &Store, target: &Network, delay: Duration) -> Result<bool> {
+    let deadline = Instant::now() + delay;
+    loop {
+        let next_check = (Instant::now() + AUTO_SPOOF_SETTINGS_INTERVAL).min(deadline);
+        tokio::time::sleep_until(next_check).await;
+        if !store.load()?.auto_spoof_enabled_on(target) {
+            return Ok(false);
+        }
+        if Instant::now() >= deadline {
+            return Ok(true);
+        }
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -112,16 +142,24 @@ enum Attempt {
     Accepted,
     Rejected,
     Unavailable,
+    RateLimited(Duration),
 }
 
 async fn submit(client: &Client, url: &str, form: &[(&str, &str)]) -> Attempt {
     let Ok(response) = client.post(url).form(form).send().await else {
         return Attempt::Unavailable;
     };
-    if response.status().is_server_error() {
+    let status = response.status();
+    if status == StatusCode::TOO_MANY_REQUESTS {
+        let wait = response.headers().get(header::RETRY_AFTER)
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| retry_after(value, SystemTime::now()))
+            .unwrap_or(RATE_LIMIT_FALLBACK);
+        return Attempt::RateLimited(wait);
+    }
+    if status.is_server_error() {
         return Attempt::Unavailable;
     }
-    let status = response.status();
     match response.text().await {
         Ok(body) if status.is_success() && body.contains("Aktywowanie dostępu do sieci.") => {
             Attempt::Accepted
@@ -129,4 +167,13 @@ async fn submit(client: &Client, url: &str, form: &[(&str, &str)]) -> Attempt {
         Ok(body) if !body.is_empty() || status.is_client_error() => Attempt::Rejected,
         _ => Attempt::Unavailable,
     }
+}
+
+fn retry_after(value: &str, now: SystemTime) -> Option<Duration> {
+    let value = value.trim();
+    if let Ok(seconds) = value.parse::<u64>() {
+        return Some(Duration::from_secs(seconds));
+    }
+    let date = httpdate::parse_http_date(value).ok()?;
+    Some(date.duration_since(now).unwrap_or_default())
 }

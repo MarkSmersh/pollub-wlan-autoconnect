@@ -37,6 +37,8 @@ Connect to the campus network first. Choose a connected Ethernet or Wi-Fi device
 
 | Platform | Requirements |
 | --- | --- |
-| Windows | Run as administrator with a driver that exposes a Network Address setting. The override applies at adapter level until reset. A Windows autostart session needs the same permissions to change it. |
+| Windows | Use a driver that exposes a Network Address setting. The app requests administrator access at interactive startup and asks again for MAC actions if it is still running without it. Autostart requests access if Auto-spoof is enabled. The override applies at adapter level until reset. |
 | Linux | NetworkManager, `nmcli`, and permission to edit and reactivate the selected Ethernet or Wi-Fi profile. Auto-spoof also needs `ip` from iproute2 to verify the route. |
 | macOS | Use **Private Wi-Fi Address** in Wi-Fi settings. macOS manages its own rotation schedule. |
+
+During the Auto-spoof delay, the interface and `--status` show the seconds remaining until the next MAC change.

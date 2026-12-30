@@ -21,16 +21,49 @@ use windows as backend;
 const BACKUP_FILE: &str = "wifi-address-backup.json";
 pub const DEFAULT_DELAY_SECONDS: u32 = 3 * 60 * 60;
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+enum AdapterKind {
+    #[default]
+    Wifi,
+    Ethernet,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Network {
     interface: String,
     profile: String,
     name: String,
+    #[serde(default)]
+    adapter_name: String,
+    #[serde(default)]
+    kind: AdapterKind,
 }
 
 impl Network {
     pub fn label(&self) -> String {
-        self.name.escape_default().to_string()
+        let adapter_name = if self.adapter_name.is_empty() {
+            &self.interface
+        } else {
+            &self.adapter_name
+        };
+        let kind = match self.kind {
+            AdapterKind::Wifi => "Wi-Fi",
+            AdapterKind::Ethernet => "Ethernet",
+        };
+        format!("{} ({kind}, {})", adapter_name.escape_debug(), self.name.escape_debug())
+    }
+
+    pub fn same_connection(&self, other: &Self) -> bool {
+        self.interface == other.interface && self.profile == other.profile && self.kind == other.kind
+    }
+
+    pub fn same_setting(&self, other: &Self) -> bool {
+        self.kind == other.kind && if cfg!(windows) {
+            self.interface == other.interface
+        } else {
+            self.profile == other.profile
+        }
     }
 }
 
@@ -40,33 +73,58 @@ struct Backup {
     original_setting: String,
 }
 
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum SavedBackups {
+    List(Vec<Backup>),
+    Previous(Backup),
+}
+
 fn lock(store: &Store) -> Result<File> {
     let file = store.lock_file("wifi-address.lock")?;
     file.lock()?;
     Ok(file)
 }
 
-pub fn current_network() -> Result<Network> {
-    backend::current_network()
+pub fn connected_networks() -> Result<Vec<Network>> {
+    let mut networks = backend::connected_networks()?;
+    networks.sort_by_key(Network::label);
+    Ok(networks)
 }
 
 pub fn check_network(network: &Network) -> Result<()> {
-    if &current_network()? != network {
-        bail!("The selected Wi-Fi network is no longer active");
-    }
+    require_connected(network)?;
     backend::read_setting(network)?;
     Ok(())
 }
 
-pub fn set_auto(store: &Store, network: Option<Network>) -> Result<()> {
+fn require_connected(network: &Network) -> Result<()> {
+    if !backend::connected_networks()?.iter().any(|active| active.same_connection(network)) {
+        bail!("The selected adapter is no longer connected to this network");
+    }
+    Ok(())
+}
+
+pub fn select(store: &Store, network: Network) -> Result<()> {
     let _operation = lock(store)?;
+    require_connected(&network)?;
     let _settings = store.lock()?;
     let mut settings = store.load()?;
-    if let Some(target) = &network {
-        check_target(store, target)?;
+    settings.spoof_adapter = Some(network);
+    store.save(&settings)
+}
+
+pub fn set_auto(store: &Store, enabled_on: Option<Network>) -> Result<()> {
+    let _operation = lock(store)?;
+    if let Some(target) = &enabled_on {
         check_network(target)?;
     }
-    settings.spoof_target = network;
+    let _settings = store.lock()?;
+    let mut settings = store.load()?;
+    settings.auto_spoof = enabled_on.is_some();
+    if let Some(network) = enabled_on {
+        settings.spoof_adapter = Some(network);
+    }
     store.save(&settings)
 }
 
@@ -77,7 +135,7 @@ pub fn randomize(store: &Store, network: &Network) -> Result<()> {
 
 pub fn randomize_if_enabled(store: &Store, network: &Network) -> Result<bool> {
     let _operation = lock(store)?;
-    if store.load()?.spoof_target.as_ref() != Some(network) {
+    if !store.load()?.auto_target().is_some_and(|current| current.same_connection(network)) {
         return Ok(false);
     }
     change(store, network)?;
@@ -85,62 +143,74 @@ pub fn randomize_if_enabled(store: &Store, network: &Network) -> Result<bool> {
 }
 
 fn change(store: &Store, network: &Network) -> Result<()> {
-    if &current_network()? != network {
-        bail!("The selected Wi-Fi network is no longer active");
-    }
-
-    let backup = check_target(store, network)?;
-    let original = backend::read_setting(network)?;
-    if backup.is_none() {
-        let backup = Backup { network: network.clone(), original_setting: original.clone() };
-        store.write(BACKUP_FILE, &serde_json::to_vec(&backup)?)?;
-    }
+    require_connected(network)?;
     let address = random_address()?;
+    let mut backups = load_backups(store)?;
+    let new_backup = !backups.iter().any(|saved| saved.network.same_setting(network));
+    let original = backend::read_setting(network)?;
+    if new_backup {
+        backups.push(Backup { network: network.clone(), original_setting: original.clone() });
+        save_backups(store, &backups)?;
+    }
     if let Err(error) = backend::apply(network, &address, true) {
-        return match backend::apply(network, &original, false) {
+        let restore = match backend::read_setting(network) {
+            Ok(current) if current == original => Ok(()),
+            _ => backend::apply(network, &original, false),
+        };
+        return match restore {
             Ok(()) => {
-                if backup.is_none() {
-                    remove_if_exists(&store.dir.join(BACKUP_FILE))?;
+                if new_backup {
+                    backups.pop();
+                    save_backups(store, &backups)?;
                 }
                 Err(error)
             }
             Err(recovery) => Err(error).context(format!(
-                "Could not restore the previous Wi-Fi setting ({recovery:#}). Use Spoof reset to retry"
+                "Could not restore the previous adapter setting ({recovery:#}). Use Spoof reset to retry"
             )),
         };
     }
     Ok(())
 }
 
-pub fn reset(store: &Store) -> Result<bool> {
+pub fn saved_networks(store: &Store) -> Result<Vec<Network>> {
+    Ok(load_backups(store)?.into_iter().map(|backup| backup.network).collect())
+}
+
+pub fn reset(store: &Store, network: &Network) -> Result<()> {
     let _operation = lock(store)?;
+    let mut backups = load_backups(store)?;
+    let index = backups.iter().position(|saved| saved.network.same_setting(network))
+        .context("The saved adapter setting was already restored")?;
     {
         let _settings = store.lock()?;
         let mut settings = store.load()?;
-        settings.spoof_target = None;
+        settings.auto_spoof = false;
         store.save(&settings)?;
     }
 
-    let Some(backup) = load_backup(store)? else {
-        return Ok(false);
-    };
+    let backup = &backups[index];
     backend::apply(&backup.network, &backup.original_setting, false)?;
-    remove_if_exists(&store.dir.join(BACKUP_FILE))?;
-    Ok(true)
+    backups.remove(index);
+    save_backups(store, &backups)
 }
 
-fn check_target(store: &Store, target: &Network) -> Result<Option<Backup>> {
-    let backup = load_backup(store)?;
-    if backup.as_ref().is_some_and(|saved| &saved.network != target) {
-        bail!("Use Spoof reset to restore the previous Wi-Fi setting before changing networks");
+fn save_backups(store: &Store, backups: &[Backup]) -> Result<()> {
+    if backups.is_empty() {
+        remove_if_exists(&store.dir.join(BACKUP_FILE))?;
+    } else {
+        store.write(BACKUP_FILE, &serde_json::to_vec(backups)?)?;
     }
-    Ok(backup)
+    Ok(())
 }
 
-fn load_backup(store: &Store) -> Result<Option<Backup>> {
+fn load_backups(store: &Store) -> Result<Vec<Backup>> {
     match fs::read(store.dir.join(BACKUP_FILE)) {
-        Ok(bytes) => Ok(Some(serde_json::from_slice(&bytes).context("Could not read the Wi-Fi address backup")?)),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Ok(bytes) => match serde_json::from_slice(&bytes).context("Could not read the adapter address backup")? {
+            SavedBackups::List(backups) => Ok(backups),
+            SavedBackups::Previous(backup) => Ok(vec![backup]),
+        },
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
         Err(error) => Err(error.into()),
     }
 }
@@ -162,7 +232,7 @@ mod backend {
         bail!("Set Private Wi-Fi Address in macOS Wi-Fi settings. macOS controls the rotation schedule")
     }
 
-    pub fn current_network() -> Result<Network> {
+    pub fn connected_networks() -> Result<Vec<Network>> {
         unsupported()
     }
 

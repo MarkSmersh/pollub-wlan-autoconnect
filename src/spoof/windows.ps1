@@ -2,37 +2,41 @@ $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
 
 try {
-    $wifi = @(Get-CimInstance -Namespace root/StandardCimv2 -ClassName MSFT_NetAdapter |
-        Where-Object { $_.HardwareInterface -and $_.NdisPhysicalMedium -in 1, 9 })
+    $adapters = @(Get-CimInstance -Namespace root/StandardCimv2 -ClassName MSFT_NetAdapter |
+        Where-Object { $_.HardwareInterface -and ($_.NdisPhysicalMedium -in 1, 9 -or $_.InterfaceType -eq 6) })
     $operation = $env:POLLUB_WIFI_OPERATION
 
-    if ($operation -eq 'current') {
-        $active = @($wifi | Where-Object { $_.MediaConnectState -eq 1 })
-        if ($active.Count -ne 1) {
-            throw 'Connect to the campus Wi-Fi and leave just one Wi-Fi interface active'
-        }
-        $adapter = $active[0]
-        $profile = Get-NetConnectionProfile -InterfaceIndex $adapter.InterfaceIndex
-        if (!$profile.Name) { throw 'Windows could not identify the active Wi-Fi network' }
-        [pscustomobject]@{
-            interface = [string]$adapter.InterfaceGuid
-            profile = [string]$profile.Name
-            name = [string]$profile.Name
-        } | ConvertTo-Json -Compress
+    if ($operation -eq 'connected') {
+        $active = @(
+            foreach ($adapter in $adapters) {
+                if ($adapter.MediaConnectState -ne 1) { continue }
+                $profile = Get-NetConnectionProfile -InterfaceIndex $adapter.InterfaceIndex -ErrorAction SilentlyContinue |
+                    Select-Object -First 1
+                if (!$profile.Name) { continue }
+                [pscustomobject]@{
+                    interface = [string]$adapter.InterfaceGuid
+                    profile = [string]$profile.Name
+                    name = [string]$profile.Name
+                    adapter_name = [string](Get-NetAdapter -InterfaceIndex $adapter.InterfaceIndex).Name
+                    kind = if ($adapter.NdisPhysicalMedium -in 1, 9) { 'wifi' } else { 'ethernet' }
+                }
+            }
+        )
+        ConvertTo-Json -InputObject $active -Compress
         exit 0
     }
 
     $principal = [Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent())
     if (!$principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
-        throw 'Run the app as administrator to change the Wi-Fi adapter address'
+        throw 'Run the app as administrator to change the network adapter address'
     }
-    $target = @($wifi | Where-Object { $_.InterfaceGuid -eq $env:POLLUB_WIFI_INTERFACE })
-    if ($target.Count -ne 1) { throw 'The original Wi-Fi adapter is unavailable' }
+    $target = @($adapters | Where-Object { $_.InterfaceGuid -eq $env:POLLUB_WIFI_INTERFACE })
+    if ($target.Count -ne 1) { throw 'The selected network adapter is unavailable' }
     $adapter = $target[0]
     $name = [WildcardPattern]::Escape((Get-NetAdapter -InterfaceIndex $adapter.InterfaceIndex).Name)
     $arguments = @{ Name = $name; RegistryKeyword = 'NetworkAddress' }
     $property = Get-NetAdapterAdvancedProperty @arguments -AllProperties -ErrorAction SilentlyContinue
-    if (!$property.DisplayName) { throw 'This Wi-Fi driver does not expose a configurable Network Address' }
+    if (!$property.DisplayName) { throw 'This driver does not expose a configurable Network Address' }
 
     if ($operation -eq 'read') {
         [string]($property.RegistryValue | Select-Object -First 1)
@@ -44,9 +48,9 @@ try {
         throw 'The saved Windows adapter address has an invalid format'
     }
     if ($operation -eq 'rotate') {
-        $profile = Get-NetConnectionProfile -InterfaceIndex $adapter.InterfaceIndex
-        if ($profile.Name -cne $env:POLLUB_WIFI_PROFILE) {
-            throw 'The selected Wi-Fi network is no longer active'
+        $profile = Get-NetConnectionProfile -InterfaceIndex $adapter.InterfaceIndex | Select-Object -First 1
+        if ($adapter.MediaConnectState -ne 1 -or $profile.Name -cne $env:POLLUB_WIFI_PROFILE) {
+            throw 'The selected adapter is no longer connected to this network'
         }
         Set-NetAdapterAdvancedProperty @arguments -RegistryValue $value -Confirm:$false
         for ($i = 0; $i -lt 12; $i++) {
@@ -54,7 +58,7 @@ try {
             if ($address -eq $value) { exit 0 }
             Start-Sleep -Milliseconds 500
         }
-        throw 'The Wi-Fi driver did not apply the random address'
+        throw 'The adapter driver did not apply the random address'
     }
     if ($operation -eq 'restore') {
         if ($value) {
@@ -64,7 +68,7 @@ try {
         }
         exit 0
     }
-    throw 'Unknown Wi-Fi address operation'
+    throw 'Unknown network adapter operation'
 } catch {
     [Console]::Error.WriteLine($_.Exception.Message)
     exit 1

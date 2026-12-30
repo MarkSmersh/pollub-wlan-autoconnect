@@ -27,8 +27,11 @@ pub struct Settings {
     pub tray: bool,
     pub remember_accounts: bool,
     pub accounts: Vec<String>,
-    pub spoof_target: Option<Network>,
+    pub spoof_adapter: Option<Network>,
+    pub auto_spoof: bool,
     pub spoof_delay_seconds: u32,
+    #[serde(skip_serializing)]
+    spoof_target: Option<Network>,
 }
 
 impl Default for Settings {
@@ -37,8 +40,10 @@ impl Default for Settings {
             tray: false,
             remember_accounts: true,
             accounts: Vec::new(),
-            spoof_target: None,
+            spoof_adapter: None,
+            auto_spoof: false,
             spoof_delay_seconds: DEFAULT_DELAY_SECONDS,
+            spoof_target: None,
         }
     }
 }
@@ -73,7 +78,17 @@ impl Store {
 
     pub fn load(&self) -> Result<Settings> {
         match fs::read(self.dir.join("settings.json")) {
-            Ok(bytes) => serde_json::from_slice(&bytes).context("Could not read settings.json"),
+            Ok(bytes) => {
+                let mut settings: Settings = serde_json::from_slice(&bytes)
+                    .context("Could not read settings.json")?;
+                if let Some(previous) = settings.spoof_target.take() {
+                    if settings.spoof_adapter.is_none() {
+                        settings.spoof_adapter = Some(previous);
+                        settings.auto_spoof = true;
+                    }
+                }
+                Ok(settings)
+            }
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Settings::default()),
             Err(error) => Err(error.into()),
         }
@@ -158,6 +173,10 @@ impl Store {
 }
 
 impl Settings {
+    pub fn auto_target(&self) -> Option<&Network> {
+        self.spoof_adapter.as_ref().filter(|_| self.auto_spoof)
+    }
+
     pub fn spoof_delay_seconds(&self) -> u32 {
         match self.spoof_delay_seconds {
             0 => DEFAULT_DELAY_SECONDS,
@@ -216,12 +235,27 @@ mod tests {
     fn existing_settings_use_the_default_spoof_delay() -> Result<()> {
         let mut settings: Settings = serde_json::from_str(r#"{"tray":true}"#)?;
         assert!(settings.tray);
-        assert!(settings.spoof_target.is_none());
+        assert!(settings.auto_target().is_none());
         assert_eq!(settings.spoof_delay_seconds(), 10_800);
         settings.spoof_delay_seconds = 42;
         assert_eq!(settings.spoof_delay_seconds(), 42);
         settings.spoof_delay_seconds = 0;
         assert_eq!(settings.spoof_delay_seconds(), 10_800);
+        Ok(())
+    }
+
+    #[test]
+    fn existing_auto_spoof_target_is_kept_as_the_selected_adapter() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let store = Store { dir: directory.path().into() };
+        store.write("settings.json", br#"{"spoof_target":{"interface":"wlan0","profile":"campus","name":"Campus"}}"#)?;
+        let mut settings = store.load()?;
+        assert!(settings.auto_target().is_some());
+        settings.auto_spoof = false;
+        store.save(&settings)?;
+        let saved = store.load()?;
+        assert!(saved.spoof_adapter.is_some());
+        assert!(saved.auto_target().is_none());
         Ok(())
     }
 

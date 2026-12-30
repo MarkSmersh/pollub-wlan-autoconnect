@@ -12,8 +12,8 @@ Build with stable Rust using `cargo install --path .`. Keep the installed execut
 | **Accounts** | Add or update an account, select the account for future sessions, or remove an account. |
 | **Config** | Toggle the tray, autostart, and account storage. |
 | **Stop** | Stop the active login session. |
-| **Spoof random** | Apply a new private MAC address on the active Wi-Fi connection. |
-| **Spoof reset** | Restore the saved Wi-Fi address setting and disable auto-spoof. |
+| **Spoof random** | Choose a connected Ethernet or Wi-Fi adapter and apply a new private MAC address. |
+| **Spoof reset** | Choose a previously changed adapter or profile, restore its saved MAC setting, and disable auto-spoof. |
 
 With **Tray** on, Start opens a background session. Use **Quit POLLUB WLAN** from the tray, **Stop** from the terminal menu, or `pollub-wlan-autoconnect --stop` to end it. Use `--status` to see the last login result, including errors from autostart. A tray setting change takes effect the next time a session starts.
 
@@ -29,14 +29,14 @@ The existing POLLUB portal URL uses HTTP. Credential storage protects saved pass
 
 The original `pollub-wlan-autoconnect USERNAME PASSWORD` invocation still works in the foreground. Use the menu for hidden password entry.
 
-## Wi-Fi address rotation
+## Network adapter address rotation
 
-Join the campus Wi-Fi first. **Spoof random** prompts before changing the address. The app saves the original setting locally so **Spoof reset** can restore it even after a restart. Changing the address briefly interrupts Wi-Fi.
+Connect to the campus network first. Choose a connected Ethernet or Wi-Fi device under **Config → Spoof adapter** or from **Spoof random**. The app shows the adapter and its connected network so you can distinguish interfaces such as `eth0` and `wlan0`. It saves each original setting locally so **Spoof reset** can restore it after a restart. Changing the address briefly interrupts the selected connection.
 
-**Config → Auto-spoof** is off by default. Enabling it selects the currently connected Wi-Fi. Each successful portal login starts the delay. When the delay ends, the app verifies the selected connection is still active, applies a new private MAC address, and signs in again after Wi-Fi reconnects. **Config → Delay** accepts whole seconds and defaults to 10,800 (three hours). Enter **0** to restore the default. Delay changes apply when the next timer starts.
+**Config → Auto-spoof** is off by default. It uses the selected adapter and network. Each successful portal login starts the delay. When the delay ends, the app verifies the selected connection is still active, applies a new private MAC address, and signs in again after the adapter reconnects. **Config → Delay** accepts whole seconds and defaults to 10,800 (three hours). Enter **0** to restore the default. Delay changes apply when the next timer starts.
 
 | Platform | Requirements |
 | --- | --- |
-| Windows | Run as administrator with a Wi-Fi driver that exposes a Network Address setting. The override applies at adapter level until reset. A Windows autostart session needs the same permissions to change it. |
-| Linux | NetworkManager, `nmcli`, and permission to edit and reactivate the selected Wi-Fi profile. |
+| Windows | Run as administrator with a driver that exposes a Network Address setting. The override applies at adapter level until reset. A Windows autostart session needs the same permissions to change it. |
+| Linux | NetworkManager, `nmcli`, and permission to edit and reactivate the selected Ethernet or Wi-Fi profile. |
 | macOS | Use **Private Wi-Fi Address** in Wi-Fi settings. macOS manages its own rotation schedule. |

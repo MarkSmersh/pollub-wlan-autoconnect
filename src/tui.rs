@@ -34,20 +34,40 @@ pub fn run(store: &Store) -> Result<()> {
 }
 
 fn spoof_random(store: &Store) -> Result<()> {
-    let network = spoof::current_network()?;
-    if prompt(&format!("Change the Wi-Fi address on {}? Wi-Fi will briefly disconnect. [y/N] ", network.label()))?.as_deref() == Some("y") {
+    let settings = store.load()?;
+    let Some(network) = choose_connected_adapter(settings.spoof_adapter.as_ref())? else {
+        return Ok(());
+    };
+    if prompt(&format!("Change the MAC address on {}? This will briefly disconnect it. [y/N] ", network.label()))?.as_deref() == Some("y") {
+        spoof::select(store, network.clone())?;
         spoof::randomize(store, &network)?;
-        println!("Random Wi-Fi address applied.");
+        println!("Random MAC address applied.");
     }
     Ok(())
 }
 
 fn spoof_reset(store: &Store) -> Result<()> {
-    if prompt("Restore the previous Wi-Fi address setting and turn off auto-spoof? [y/N] ")?.as_deref() == Some("y") {
-        if spoof::reset(store)? {
-            println!("Previous Wi-Fi address setting restored. Auto-spoof is off.");
-        } else {
-            println!("Auto-spoof is off. There is no saved Wi-Fi address setting to restore.");
+    let backups = spoof::saved_networks(store)?;
+    if backups.is_empty() {
+        if prompt("There are no saved addresses. Turn off auto-spoof? [y/N] ")?.as_deref() == Some("y") {
+            spoof::set_auto(store, None)?;
+            println!("Auto-spoof is off.");
+        }
+        return Ok(());
+    }
+    let settings = store.load()?;
+    let network = if backups.len() == 1 {
+        Some(&backups[0])
+    } else {
+        let preferred = backups.iter().find(|saved| {
+            settings.spoof_adapter.as_ref().is_some_and(|adapter| saved.same_setting(adapter))
+        });
+        choose_adapter(&backups, preferred)?
+    };
+    if let Some(network) = network {
+        if prompt(&format!("Restore the MAC setting on {} and turn off auto-spoof? [y/N] ", network.label()))?.as_deref() == Some("y") {
+            spoof::reset(store, network)?;
+            println!("Previous MAC setting restored. Auto-spoof is off.");
         }
     }
     Ok(())
@@ -117,11 +137,10 @@ fn config(store: &Store) -> Result<()> {
         Ok(enabled) => on_off(*enabled),
         Err(_) => "unavailable",
     };
-    let auto_spoof_label = settings.spoof_target.as_ref()
-        .map_or_else(|| "off".to_owned(), |network| format!("on for {}", network.label()));
-    println!("1. Tray [{}]\n2. Autostart [{}]\n3. Save accounts [{}]\n4. Auto-spoof [{}]\n5. Delay [{} seconds]\n0. Back",
+    let adapter = settings.spoof_adapter.as_ref().map_or_else(|| "choose".to_owned(), spoof::Network::label);
+    println!("1. Tray [{}]\n2. Autostart [{}]\n3. Save accounts [{}]\n4. Auto-spoof [{}]\n5. Delay [{} seconds]\n6. Spoof adapter [{}]\n0. Back",
         on_off(settings.tray), autostart_label, on_off(settings.remember_accounts),
-        auto_spoof_label, settings.spoof_delay_seconds());
+        on_off(settings.auto_spoof), settings.spoof_delay_seconds(), adapter);
     match prompt("> ")?.as_deref() {
         Some("1") => {
             let _lock = store.lock()?;
@@ -153,11 +172,17 @@ fn config(store: &Store) -> Result<()> {
             println!("Account storage is {}.", on_off(!settings.remember_accounts));
         }
         Some("4") => {
-            if settings.spoof_target.is_some() {
+            if settings.auto_spoof {
                 spoof::set_auto(store, None)?;
                 println!("Auto-spoof is off.");
             } else {
-                let network = spoof::current_network()?;
+                let network = match settings.spoof_adapter {
+                    Some(network) => network,
+                    None => match choose_connected_adapter(None)? {
+                        Some(network) => network,
+                        None => return Ok(()),
+                    },
+                };
                 if prompt(&format!("Enable auto-spoof for {}? [y/N] ", network.label()))?.as_deref() == Some("y") {
                     spoof::set_auto(store, Some(network))?;
                     println!("Auto-spoof is on.");
@@ -175,9 +200,52 @@ fn config(store: &Store) -> Result<()> {
                 println!("Auto-spoof delay is {} seconds.", settings.spoof_delay_seconds());
             }
         }
+        Some("6") => {
+            if let Some(network) = choose_connected_adapter(settings.spoof_adapter.as_ref())? {
+                let label = network.label();
+                spoof::select(store, network)?;
+                println!("Selected {label}.");
+            }
+        }
         _ => (),
     }
     Ok(())
+}
+
+fn choose_connected_adapter(preferred: Option<&spoof::Network>) -> Result<Option<spoof::Network>> {
+    let adapters = spoof::connected_networks()?;
+    if adapters.is_empty() {
+        bail!("Connect an Ethernet or Wi-Fi adapter first");
+    }
+    Ok(choose_adapter(&adapters, preferred)?.cloned())
+}
+
+fn choose_adapter<'a>(
+    adapters: &'a [spoof::Network],
+    preferred: Option<&spoof::Network>,
+) -> Result<Option<&'a spoof::Network>> {
+    let default = adapters.iter().position(|adapter| {
+        preferred.is_some_and(|selected| adapter.same_connection(selected))
+    });
+    for (index, adapter) in adapters.iter().enumerate() {
+        let marker = if Some(index) == default { " [selected]" } else { "" };
+        println!("{}. {}{marker}", index + 1, adapter.label());
+    }
+    let label = if default.is_some() {
+        "Adapter number (Enter uses selected, 0 to go back): "
+    } else {
+        "Adapter number (0 to go back): "
+    };
+    match prompt(label)?.as_deref() {
+        None | Some("0") => Ok(None),
+        Some("") if default.is_some() => Ok(default.and_then(|index| adapters.get(index))),
+        Some(choice) => {
+            let index = choice.parse::<usize>().ok().and_then(|n| n.checked_sub(1));
+            let adapter = index.and_then(|n| adapters.get(n))
+                .ok_or_else(|| anyhow::anyhow!("Choose one of the listed adapters"))?;
+            Ok(Some(adapter))
+        }
+    }
 }
 
 fn on_off(enabled: bool) -> &'static str {

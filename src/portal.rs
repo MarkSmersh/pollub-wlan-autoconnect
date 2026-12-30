@@ -74,7 +74,7 @@ pub async fn connect(
 
 async fn after_login(store: &Store, status: &mut impl FnMut(&str)) -> Result<()> {
     let settings = store.load()?;
-    let Some(target) = settings.spoof_target.as_ref() else {
+    let Some(target) = settings.auto_target() else {
         return Ok(());
     };
     spoof::check_network(target)?;
@@ -84,7 +84,7 @@ async fn after_login(store: &Store, status: &mut impl FnMut(&str)) -> Result<()>
     let until = tokio::time::Instant::now() + Duration::from_secs(delay.into());
     tokio::time::sleep_until(until).await;
     if spoof::randomize_if_enabled(store, target)? {
-        status("Wi-Fi address changed. Signing in again after reconnecting");
+        status("Adapter address changed. Signing in again after reconnecting");
     }
     Ok(())
 }

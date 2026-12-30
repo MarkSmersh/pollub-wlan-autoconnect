@@ -11,6 +11,8 @@ use keyring::Entry;
 use serde::{Deserialize, Serialize};
 use tempfile::NamedTempFile;
 
+use crate::spoof::{Network, DEFAULT_DELAY_SECONDS};
+
 const APP_ID: &str = "pollub-wlan-autoconnect";
 
 #[derive(Deserialize, Serialize)]
@@ -25,6 +27,8 @@ pub struct Settings {
     pub tray: bool,
     pub remember_accounts: bool,
     pub accounts: Vec<String>,
+    pub spoof_target: Option<Network>,
+    pub spoof_delay_seconds: u32,
 }
 
 impl Default for Settings {
@@ -33,6 +37,8 @@ impl Default for Settings {
             tray: false,
             remember_accounts: true,
             accounts: Vec::new(),
+            spoof_target: None,
+            spoof_delay_seconds: DEFAULT_DELAY_SECONDS,
         }
     }
 }
@@ -152,6 +158,13 @@ impl Store {
 }
 
 impl Settings {
+    pub fn spoof_delay_seconds(&self) -> u32 {
+        match self.spoof_delay_seconds {
+            0 => DEFAULT_DELAY_SECONDS,
+            delay => delay,
+        }
+    }
+
     pub fn saved_credentials(&self) -> Result<Credentials> {
         let username = self.accounts.first().filter(|_| self.remember_accounts)
             .context("Choose a saved account in Accounts first")?;
@@ -198,6 +211,19 @@ pub fn remove_if_exists(path: &Path) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn existing_settings_use_the_default_spoof_delay() -> Result<()> {
+        let mut settings: Settings = serde_json::from_str(r#"{"tray":true}"#)?;
+        assert!(settings.tray);
+        assert!(settings.spoof_target.is_none());
+        assert_eq!(settings.spoof_delay_seconds(), 10_800);
+        settings.spoof_delay_seconds = 42;
+        assert_eq!(settings.spoof_delay_seconds(), 42);
+        settings.spoof_delay_seconds = 0;
+        assert_eq!(settings.spoof_delay_seconds(), 10_800);
+        Ok(())
+    }
 
     #[test]
     fn account_storage_defaults_on_and_can_be_disabled() -> Result<()> {

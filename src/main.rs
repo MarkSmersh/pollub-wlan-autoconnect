@@ -1,6 +1,7 @@
 mod portal;
 mod session;
 mod settings;
+mod spoof;
 mod tray;
 mod tui;
 

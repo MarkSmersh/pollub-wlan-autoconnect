@@ -5,11 +5,12 @@ use anyhow::{bail, Result};
 use crate::{
     session::{self, Session},
     settings::{self, Credentials, Store},
+    spoof,
 };
 
 pub fn run(store: &Store) -> Result<()> {
     loop {
-        println!("\nPOLLUB WLAN\n1. Start\n2. Accounts\n3. Config\n4. Stop\n0. Exit");
+        println!("\nPOLLUB WLAN\n1. Start\n2. Accounts\n3. Config\n4. Stop\n5. Spoof random\n6. Spoof reset\n0. Exit");
         let status = session::status(store);
         if !status.is_empty() {
             println!("Last login status: {status}");
@@ -21,6 +22,8 @@ pub fn run(store: &Store) -> Result<()> {
             Some("4") => session::stop(store).map(|running| {
                 println!("{}", if running { "Stop requested" } else { "No login session is running" });
             }),
+            Some("5") => spoof_random(store),
+            Some("6") => spoof_reset(store),
             Some("0") | None => return Ok(()),
             _ => continue,
         };
@@ -28,6 +31,26 @@ pub fn run(store: &Store) -> Result<()> {
             eprintln!("{error:#}");
         }
     }
+}
+
+fn spoof_random(store: &Store) -> Result<()> {
+    let network = spoof::current_network()?;
+    if prompt(&format!("Change the Wi-Fi address on {}? Wi-Fi will briefly disconnect. [y/N] ", network.label()))?.as_deref() == Some("y") {
+        spoof::randomize(store, &network)?;
+        println!("Random Wi-Fi address applied.");
+    }
+    Ok(())
+}
+
+fn spoof_reset(store: &Store) -> Result<()> {
+    if prompt("Restore the previous Wi-Fi address setting and turn off auto-spoof? [y/N] ")?.as_deref() == Some("y") {
+        if spoof::reset(store)? {
+            println!("Previous Wi-Fi address setting restored. Auto-spoof is off.");
+        } else {
+            println!("Auto-spoof is off. There is no saved Wi-Fi address setting to restore.");
+        }
+    }
+    Ok(())
 }
 
 fn start(store: &Store) -> Result<()> {
@@ -94,8 +117,11 @@ fn config(store: &Store) -> Result<()> {
         Ok(enabled) => on_off(*enabled),
         Err(_) => "unavailable",
     };
-    println!("1. Tray [{}]\n2. Autostart [{}]\n3. Save accounts [{}]\n0. Back",
-        on_off(settings.tray), autostart_label, on_off(settings.remember_accounts));
+    let auto_spoof_label = settings.spoof_target.as_ref()
+        .map_or_else(|| "off".to_owned(), |network| format!("on for {}", network.label()));
+    println!("1. Tray [{}]\n2. Autostart [{}]\n3. Save accounts [{}]\n4. Auto-spoof [{}]\n5. Delay [{} seconds]\n0. Back",
+        on_off(settings.tray), autostart_label, on_off(settings.remember_accounts),
+        auto_spoof_label, settings.spoof_delay_seconds());
     match prompt("> ")?.as_deref() {
         Some("1") => {
             let _lock = store.lock()?;
@@ -125,6 +151,29 @@ fn config(store: &Store) -> Result<()> {
             }
             store.set_remember_accounts(!settings.remember_accounts, &settings)?;
             println!("Account storage is {}.", on_off(!settings.remember_accounts));
+        }
+        Some("4") => {
+            if settings.spoof_target.is_some() {
+                spoof::set_auto(store, None)?;
+                println!("Auto-spoof is off.");
+            } else {
+                let network = spoof::current_network()?;
+                if prompt(&format!("Enable auto-spoof for {}? [y/N] ", network.label()))?.as_deref() == Some("y") {
+                    spoof::set_auto(store, Some(network))?;
+                    println!("Auto-spoof is on.");
+                }
+            }
+        }
+        Some("5") => {
+            if let Some(value) = prompt("Delay in seconds (0 restores the 10800-second default): ")? {
+                let seconds = value.parse::<u32>()
+                    .map_err(|_| anyhow::anyhow!("Enter a nonnegative whole number of seconds"))?;
+                let _lock = store.lock()?;
+                let mut settings = store.load()?;
+                settings.spoof_delay_seconds = seconds;
+                store.save(&settings)?;
+                println!("Auto-spoof delay is {} seconds.", settings.spoof_delay_seconds());
+            }
         }
         _ => (),
     }

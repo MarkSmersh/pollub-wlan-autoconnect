@@ -3,13 +3,17 @@ use std::{future::Future, time::Duration};
 use anyhow::Result;
 use reqwest::Client;
 
-use crate::settings::Credentials;
+use crate::{
+    settings::{Credentials, Store},
+    spoof,
+};
 
 const URL: &str = "http://packetfence.pollub/signup";
 const RETRY_DELAY: Duration = Duration::from_secs(5);
 const MAX_REJECTIONS: u8 = 20;
 
 pub async fn connect(
+    store: &Store,
     credentials: Credentials,
     mut status: impl FnMut(&str),
     stop: impl Future<Output = ()>,
@@ -48,6 +52,9 @@ pub async fn connect(
                     Attempt::Accepted => {
                         rejections = 0;
                         status("Registered. Network access may take a moment");
+                        if let Err(error) = after_login(store, &mut status).await {
+                            status(&format!("Auto-spoof could not run: {error:#}"));
+                        }
                     }
                     Attempt::Unavailable => status("Portal unavailable. Retrying"),
                     Attempt::Rejected => {
@@ -63,6 +70,23 @@ pub async fn connect(
         } => result,
         _ = stop => Ok(()),
     }
+}
+
+async fn after_login(store: &Store, status: &mut impl FnMut(&str)) -> Result<()> {
+    let settings = store.load()?;
+    let Some(target) = settings.spoof_target.as_ref() else {
+        return Ok(());
+    };
+    spoof::check_network(target)?;
+
+    let delay = settings.spoof_delay_seconds();
+    status(&format!("Registered. Auto-spoof in {delay} seconds"));
+    let until = tokio::time::Instant::now() + Duration::from_secs(delay.into());
+    tokio::time::sleep_until(until).await;
+    if spoof::randomize_if_enabled(store, target)? {
+        status("Wi-Fi address changed. Signing in again after reconnecting");
+    }
+    Ok(())
 }
 
 #[derive(Debug, PartialEq, Eq)]

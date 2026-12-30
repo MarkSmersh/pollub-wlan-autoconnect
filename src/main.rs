@@ -25,13 +25,18 @@ fn run() -> Result<()> {
     let args: Vec<_> = env::args().skip(1).collect();
     if matches!(args.as_slice(), [option] if option == "--help" || option == "-h") {
         println!("pollub-wlan-autoconnect [USERNAME PASSWORD | --stop | --status]");
-        println!("Run without arguments for Start, Accounts, and Config.");
+        println!("Run without arguments for Start, Accounts, Config, and Spoof.");
         return Ok(());
     }
 
     let store = Store::open()?;
     match args.as_slice() {
-        [] => tui::run(&store),
+        [] => {
+            let _window = session::lock_interface(&store)?;
+            tui::run(&store)
+        }
+        #[cfg(windows)]
+        [option] if option == "--tray-open" => session::run_console_interface(&store),
         [option] if option == "--status" => {
             let status = session::status(&store);
             println!("{}", if status.is_empty() { "No login status yet" } else { &status });

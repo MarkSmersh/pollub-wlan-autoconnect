@@ -26,13 +26,12 @@ use crate::{
 mod view;
 
 const SESSION_REFRESH: Duration = Duration::from_millis(500);
-const HOME_ACTIONS: [&str; 5] = [
+const HOME_ACTIONS: [&str; 3] = [
     "Start sign-in",
     "One-time sign-in",
     "Stop sign-in",
-    "Spoof random",
-    "Spoof reset",
 ];
+const SPOOF_ACTIONS: [&str; 2] = ["Spoof random", "Spoof reset"];
 const CONFIG_FIELDS: [&str; 6] = [
     "System tray",
     "Autostart",
@@ -83,16 +82,18 @@ enum Page {
     Start,
     Accounts,
     Config,
+    Spoof,
 }
 
 impl Page {
-    const ALL: [Self; 3] = [Self::Start, Self::Accounts, Self::Config];
+    const ALL: [Self; 4] = [Self::Start, Self::Accounts, Self::Config, Self::Spoof];
 
     fn index(self) -> usize {
         match self {
             Self::Start => 0,
             Self::Accounts => 1,
             Self::Config => 2,
+            Self::Spoof => 3,
         }
     }
 
@@ -101,6 +102,7 @@ impl Page {
             Self::Start => "Start",
             Self::Accounts => "Accounts",
             Self::Config => "Config",
+            Self::Spoof => "Spoof",
         }
     }
 }
@@ -167,7 +169,7 @@ struct App<'a> {
     settings: Settings,
     autostart: Option<bool>,
     page: Page,
-    rows: [usize; 3],
+    rows: [usize; Page::ALL.len()],
     running: bool,
     status: String,
     dialog: Option<Dialog>,
@@ -192,7 +194,7 @@ impl<'a> App<'a> {
             settings: store.load()?,
             autostart: autostart_enabled(),
             page: Page::Start,
-            rows: [0; 3],
+            rows: [0; Page::ALL.len()],
             running: false,
             status: String::new(),
             dialog: None,
@@ -214,6 +216,7 @@ impl<'a> App<'a> {
             Page::Accounts if self.settings.remember_accounts => self.settings.accounts.len(),
             Page::Accounts => 0,
             Page::Config => CONFIG_FIELDS.len(),
+            Page::Spoof => SPOOF_ACTIONS.len(),
         }
     }
 
@@ -287,11 +290,16 @@ impl<'a> App<'a> {
         let repeat = key.kind == KeyEventKind::Repeat;
         match key.code {
             KeyCode::Char('q') => return Ok(true),
-            KeyCode::Tab | KeyCode::Right => self.page = Page::ALL[(self.page.index() + 1) % 3],
-            KeyCode::BackTab | KeyCode::Left => self.page = Page::ALL[(self.page.index() + 2) % 3],
+            KeyCode::Tab | KeyCode::Right => {
+                self.page = Page::ALL[(self.page.index() + 1) % Page::ALL.len()];
+            }
+            KeyCode::BackTab | KeyCode::Left => {
+                self.page = Page::ALL[(self.page.index() + Page::ALL.len() - 1) % Page::ALL.len()];
+            }
             KeyCode::Char('1') => self.page = Page::Start,
             KeyCode::Char('2') => self.page = Page::Accounts,
             KeyCode::Char('3') => self.page = Page::Config,
+            KeyCode::Char('4') => self.page = Page::Spoof,
             KeyCode::Up | KeyCode::Down => {
                 let row = self.row();
                 self.rows[self.page.index()] = move_row(row, self.row_count(), key.code);
@@ -335,8 +343,6 @@ impl<'a> App<'a> {
                         self.notify("No sign-in session is running", false);
                     }
                 }
-                3 => self.pick(PickerAction::Rotate),
-                4 => self.pick(PickerAction::Restore),
                 _ => (),
             },
             Page::Accounts => {
@@ -348,6 +354,11 @@ impl<'a> App<'a> {
                 }
             }
             Page::Config => self.activate_config()?,
+            Page::Spoof => match self.row() {
+                0 => self.pick(PickerAction::Rotate),
+                1 => self.pick(PickerAction::Restore),
+                _ => (),
+            },
         }
         Ok(())
     }

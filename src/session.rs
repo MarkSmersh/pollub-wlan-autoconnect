@@ -2,7 +2,7 @@ use std::{
     env,
     fs::{self, File, TryLockError},
     io::{self, BufRead, BufReader, Write},
-    process::{Command, Stdio},
+    process::{Child, Command, Stdio},
     sync::atomic::{AtomicBool, Ordering},
     thread,
     time::Duration,
@@ -81,7 +81,12 @@ impl<'a> Session<'a> {
         let result = if use_tray {
             thread::scope(|scope| {
                 let worker = scope.spawn(connect);
-                let tray_result = tray::run(ready, || worker.is_finished()).context("Could not run the system tray");
+                let mut window = None;
+                let tray_result = tray::run(ready, || worker.is_finished(), || {
+                    if let Err(error) = open_interface(self.store, &mut window) {
+                        self.status(&format!("Could not open the interface: {error:#}"));
+                    }
+                }).context("Could not run the system tray");
                 quit.store(true, Ordering::Relaxed);
                 let login_result = worker.join().map_err(|_| anyhow::anyhow!("The login worker stopped unexpectedly"))?;
                 tray_result.and(login_result)
@@ -116,6 +121,95 @@ pub fn is_running(store: &Store) -> io::Result<bool> {
         Err(TryLockError::WouldBlock) => Ok(true),
         Err(TryLockError::Error(error)) => Err(error),
     }
+}
+
+pub fn lock_interface(store: &Store) -> Result<File> {
+    let lock = store.lock_file("interface.lock")?;
+    match lock.try_lock() {
+        Ok(()) => Ok(lock),
+        Err(TryLockError::WouldBlock) => bail!("POLLUB WLAN is already open"),
+        Err(TryLockError::Error(error)) => Err(error.into()),
+    }
+}
+
+fn open_interface(store: &Store, window: &mut Option<Child>) -> Result<()> {
+    if let Some(child) = window {
+        if child.try_wait()?.is_none() {
+            return Ok(());
+        }
+    }
+    let lock = store.lock_file("interface.lock")?;
+    match lock.try_lock() {
+        Ok(()) => (),
+        Err(TryLockError::WouldBlock) => return Ok(()),
+        Err(TryLockError::Error(error)) => return Err(error.into()),
+    }
+    drop(lock);
+    *window = Some(launch_interface()?);
+    Ok(())
+}
+
+#[cfg(windows)]
+fn launch_interface() -> Result<Child> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NEW_CONSOLE: u32 = 0x0000_0010;
+    Ok(Command::new(env::current_exe()?)
+        .arg("--tray-open")
+        .creation_flags(CREATE_NEW_CONSOLE)
+        .spawn()?)
+}
+
+#[cfg(windows)]
+pub fn run_console_interface(store: &Store) -> Result<()> {
+    use std::{fs::OpenOptions, os::windows::io::AsRawHandle};
+    use windows_sys::Win32::System::Console::{
+        SetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE,
+    };
+
+    // The tray process may have pipes or NUL as stdio. Bind the new console's devices.
+    let input = OpenOptions::new().read(true).write(true).open("CONIN$")?;
+    let output = OpenOptions::new().read(true).write(true).open("CONOUT$")?;
+    for (stream, device) in [
+        (STD_INPUT_HANDLE, &input),
+        (STD_OUTPUT_HANDLE, &output),
+        (STD_ERROR_HANDLE, &output),
+    ] {
+        // Both handles remain open until the interface returns.
+        if unsafe { SetStdHandle(stream, device.as_raw_handle()) } == 0 {
+            return Err(io::Error::last_os_error().into());
+        }
+    }
+    let _window = lock_interface(store)?;
+    crate::tui::run(store)
+}
+
+#[cfg(target_os = "linux")]
+fn launch_interface() -> Result<Child> {
+    let executable = env::current_exe()?;
+    for (terminal, flag) in [
+        ("x-terminal-emulator", "-e"),
+        ("gnome-terminal", "--"),
+        ("konsole", "-e"),
+        ("xfce4-terminal", "-x"),
+        ("xterm", "-e"),
+    ] {
+        match Command::new(terminal).arg(flag).arg(&executable).spawn() {
+            Ok(child) => return Ok(child),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => (),
+            Err(error) => return Err(error.into()),
+        }
+    }
+    bail!("No supported terminal emulator is installed")
+}
+
+#[cfg(target_os = "macos")]
+fn launch_interface() -> Result<Child> {
+    let script = "on run argv\n tell application \"Terminal\"\n do script (quoted form of item 1 of argv)\n activate\n end tell\n end run";
+    Ok(Command::new("/usr/bin/osascript")
+        .arg("-e")
+        .arg(script)
+        .arg(env::current_exe()?)
+        .spawn()?)
 }
 
 pub fn status(store: &Store) -> String {
@@ -177,6 +271,17 @@ pub fn hide_console(command: &mut Command) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn interface_lock_releases_when_window_closes() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let store = Store { dir: directory.path().into() };
+        let window = lock_interface(&store)?;
+        assert!(lock_interface(&store).is_err());
+        drop(window);
+        assert!(lock_interface(&store).is_ok());
+        Ok(())
+    }
 
     #[test]
     fn session_is_exclusive_and_clears_previous_stop_request() -> Result<()> {

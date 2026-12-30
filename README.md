@@ -4,18 +4,18 @@ Sign in to the POLLUB PacketFence portal from your terminal or run the login ses
 
 ## Install
 
-Build with stable Rust using `cargo install --path .`. Keep the installed executable at a stable path when using autostart. Run `pollub-wlan-autoconnect` to open the menu.
+Build with stable Rust using `cargo install --path .`. Keep the installed executable at a stable path when using autostart. Run `pollub-wlan-autoconnect` in a terminal to open the Ratatui interface. Use **Tab** or **1–4** to switch pages, **↑/↓** to move, **Enter** to act, **Esc** to close a dialog, and **q** to quit. The text menu is also available when stdin or stdout is redirected.
 
 | Menu | Use |
 | --- | --- |
 | **Start** | Sign in with the selected account or enter one-time credentials. |
 | **Accounts** | Add or update an account, select the account for future sessions, or remove an account. |
-| **Config** | Toggle the tray, autostart, and account storage. |
+| **Config** | Manage the tray, autostart, account storage, and MAC rotation preferences. |
 | **Stop** | Stop the active login session. |
 | **Spoof random** | Choose a connected Ethernet or Wi-Fi adapter and apply a new private MAC address. |
 | **Spoof reset** | Choose a previously changed adapter or profile, restore its saved MAC setting, and disable auto-spoof. |
 
-With **Tray** on, Start opens a background session. Use **Quit POLLUB WLAN** from the tray, **Stop** from the terminal menu, or `pollub-wlan-autoconnect --stop` to end it. Use `--status` to see the last login result, including errors from autostart. A tray setting change takes effect the next time a session starts.
+With **Tray** on, Start opens a background session. Close the terminal and choose **Open POLLUB WLAN** from the tray to return to the interface. One interface and one login session can run at a time. Use **Quit POLLUB WLAN** from the tray, **Stop** from the terminal menu, or `pollub-wlan-autoconnect --stop` to end the session. Use `--status` to see the last login result, including errors from autostart. A tray setting change takes effect the next time a session starts.
 
 **Autostart** registers the app for your next desktop login using the Windows Run registry key, a macOS LaunchAgent, or an XDG autostart entry on Linux. It uses the account selected in **Accounts** and requires its password to be accessible to your desktop session. If the account is removed or storage is disabled, autostart can resume after you save and select an account again. The tray and autostart are both off by default.
 

@@ -1,4 +1,4 @@
-use std::io::{self, Write};
+use std::io::{self, IsTerminal, Write};
 
 use anyhow::{bail, Result};
 
@@ -8,7 +8,13 @@ use crate::{
     spoof,
 };
 
+mod interactive;
+
 pub fn run(store: &Store) -> Result<()> {
+    if io::stdin().is_terminal() && io::stdout().is_terminal() {
+        return interactive::run(store);
+    }
+
     loop {
         println!("\nPOLLUB WLAN\n1. Start\n2. Accounts\n3. Config\n4. Stop\n5. Spoof random\n6. Spoof reset\n0. Exit");
         let status = session::status(store);

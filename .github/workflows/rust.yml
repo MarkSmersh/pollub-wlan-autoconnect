@@ -23,3 +23,17 @@ jobs:
       run: cargo build --verbose
     - name: Run tests
       run: cargo test --verbose
+    - name: Capture the terminal interface
+      if: runner.os == 'Linux'
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y --no-install-recommends xvfb xauth xterm xdotool imagemagick fonts-dejavu-core
+        xvfb-run -a --server-args="-screen 0 1600x1000x24" \
+          bash scripts/capture-tui.sh target/debug/pollub-wlan-autoconnect "$RUNNER_TEMP/tui-screenshots"
+    - name: Upload screenshots
+      if: runner.os == 'Linux'
+      uses: actions/upload-artifact@v4
+      with:
+        name: tui-screenshots
+        path: ${{ runner.temp }}/tui-screenshots/*.png
+        if-no-files-found: error

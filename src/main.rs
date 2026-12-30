@@ -1,89 +1,86 @@
-use std::{collections::HashMap, env, io::{stdout, Write}, thread, time};
-use reqwest::{self, Client};
+mod portal;
+mod session;
+mod settings;
+mod tray;
+mod tui;
 
-// const URL: &str = "http://localhost:5173/api/test";
-const URL: &str = "http://packetfence.pollub/signup";
+use std::env;
 
-#[tokio::main]
-async fn main() {
-    let args: Vec<String> = env::args().collect();
+use anyhow::{bail, Result};
+use session::Session;
+use settings::{Credentials, Store};
 
-    let email: String;
-    let password: String;
+fn main() -> std::process::ExitCode {
+    match run() {
+        Ok(()) => std::process::ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("{error:#}");
+            std::process::ExitCode::FAILURE
+        }
+    }
+}
 
-    if args.len() == 3 {
-        email = args[1].clone();
-        password = args[2].clone();
-    } else {
-        let mut email_buf = String::new();
-        let mut password_buf = String::new();
-        let _ = stdout().flush();
-
-        println!("Provide your email (e.g. s000000@pollub.edu.pl)");
-        std::io::stdin().read_line(&mut email_buf).expect("Bad boy doesnt work :).");
-        email = email_buf.lines().collect::<Vec<_>>()[0].to_string();
-
-        println!("Provide your password (e.g. 12345678)");
-        std::io::stdin().read_line(&mut password_buf).expect("Bad boy doesnt work :).");
-        password = password_buf.lines().collect::<Vec<_>>()[0].to_string()
+fn run() -> Result<()> {
+    let args: Vec<_> = env::args().skip(1).collect();
+    if matches!(args.as_slice(), [option] if option == "--help" || option == "-h") {
+        println!("pollub-wlan-autoconnect [USERNAME PASSWORD | --stop | --status]");
+        println!("Run without arguments for Start, Accounts, and Config.");
+        return Ok(());
     }
 
-    println!("Credentials were provided. Trying to connect...");
-
-    let aup = String::from("1");
-
-    let mut params = HashMap::new();
-
-    params.insert("fields[username]", email);
-    params.insert("fields[password]", password);
-    params.insert("fields[aup]", aup);
-
-    let c = Client::new();
-
-    let mut tries = 1;
-
-    loop {
-        if tries > 20 {
-            println!("After 20 unsuccessfull tries login was rejected. Seems you have wrong credentials. Check them and try again.");
-            return;
+    let store = Store::open()?;
+    match args.as_slice() {
+        [] => tui::run(&store),
+        [option] if option == "--status" => {
+            let status = session::status(&store);
+            println!("{}", if status.is_empty() { "No login status yet" } else { &status });
+            Ok(())
         }
-
-        let res_raw = c.post(URL)
-            .form(&params)
-            .send()
-            .await;
-            
-        if res_raw.is_err() {
-            thread::sleep(time::Duration::from_secs(5));
-            continue;
+        [option] if option == "--stop" => {
+            println!("{}", if session::stop(&store)? { "Stop requested" } else { "No login session is running" });
+            Ok(())
         }
-
-        let res = res_raw.unwrap();
-
-        let status = res.status();
-
-        let text= res.text().await.unwrap();
-
-        if text.len() == 0 {
-            thread::sleep(time::Duration::from_secs(5));
-            continue;
+        [option] if option == "--tray-session" => session::tray_session(&store),
+        [option] if option == "--autostart" => autostart(&store),
+        #[cfg(windows)]
+        [option] if option == "--login-session" => login_session(&store),
+        [username, password] => {
+            let credentials = Credentials { username: username.clone(), password: password.clone() };
+            Session::begin(&store)?.run(credentials, false, true, || {})
         }
+        _ => bail!("Run with --help for usage"),
+    }
+}
 
-        // Condition is true, when HTML response
-        // contains next row
-        let is_connected = text.contains("Aktywowanie dostępu do sieci.");
+#[cfg(windows)]
+fn autostart(_: &Store) -> Result<()> {
+    let mut command = std::process::Command::new(env::current_exe()?);
+    command.arg("--login-session")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    session::hide_console(&mut command);
+    command.spawn()?;
+    Ok(())
+}
 
-        if !is_connected {
-            println!("Unsuccessfull try {}. Trying again...", tries);
-            tries += 1;
-            thread::sleep(time::Duration::from_secs(5));
-            continue;
+#[cfg(not(windows))]
+fn autostart(store: &Store) -> Result<()> {
+    login_session(store)
+}
+
+fn login_session(store: &Store) -> Result<()> {
+    let session = Session::begin(store)?;
+    let result: Result<_> = (|| {
+        let _lock = store.lock()?;
+        let settings = store.load()?;
+        Ok((settings.saved_credentials()?, settings.tray))
+    })();
+    match result {
+        Ok((credentials, tray)) => session.run(credentials, tray, false, || {}),
+        Err(error) => {
+            session.status(&format!("Autostart could not sign in: {error:#}"));
+            Err(error)
         }
-        
-        println!("Succesfully registered: {}", status);
-        println!("Internet connection will be available in some time.");
-        tries = 0;
-
-        thread::sleep(time::Duration::from_secs(5));
     }
 }

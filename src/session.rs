@@ -56,7 +56,7 @@ impl<'a> Session<'a> {
         let mut previous = String::new();
         let connect = || {
             let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
-            runtime.block_on(portal::connect(credentials, |message| {
+            runtime.block_on(portal::connect(self.store, credentials, |message| {
                 if previous != message {
                     previous.clear();
                     previous.push_str(message);

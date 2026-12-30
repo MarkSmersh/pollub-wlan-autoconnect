@@ -5,11 +5,12 @@ use anyhow::{bail, Result};
 use crate::{
     session::{self, Session},
     settings::{self, Credentials, Store},
+    spoof,
 };
 
 pub fn run(store: &Store) -> Result<()> {
     loop {
-        println!("\nPOLLUB WLAN\n1. Start\n2. Accounts\n3. Config\n4. Stop\n0. Exit");
+        println!("\nPOLLUB WLAN\n1. Start\n2. Accounts\n3. Config\n4. Stop\n5. Spoof random\n6. Spoof reset\n0. Exit");
         let status = session::status(store);
         if !status.is_empty() {
             println!("Last login status: {status}");
@@ -21,6 +22,8 @@ pub fn run(store: &Store) -> Result<()> {
             Some("4") => session::stop(store).map(|running| {
                 println!("{}", if running { "Stop requested" } else { "No login session is running" });
             }),
+            Some("5") => spoof_random(store),
+            Some("6") => spoof_reset(store),
             Some("0") | None => return Ok(()),
             _ => continue,
         };
@@ -28,6 +31,42 @@ pub fn run(store: &Store) -> Result<()> {
             eprintln!("{error:#}");
         }
     }
+}
+
+fn spoof_random(store: &Store) -> Result<()> {
+    let settings = store.load()?;
+    let Some(network) = choose_connected_adapter(settings.spoof_adapter.as_ref())? else {
+        return Ok(());
+    };
+    if prompt(&format!("Change the MAC address on {}? This will briefly disconnect it. [y/N] ", network.label()))?.as_deref() == Some("y") {
+        spoof::select(store, network.clone())?;
+        spoof::randomize(store, &network)?;
+        println!("Random MAC address applied.");
+    }
+    Ok(())
+}
+
+fn spoof_reset(store: &Store) -> Result<()> {
+    let backups = spoof::saved_networks(store)?;
+    if backups.is_empty() {
+        if prompt("There are no saved addresses. Turn off auto-spoof? [y/N] ")?.as_deref() == Some("y") {
+            spoof::set_auto(store, None)?;
+            println!("Auto-spoof is off.");
+        }
+        return Ok(());
+    }
+    let settings = store.load()?;
+    let preferred = backups.iter().find(|saved| {
+        settings.spoof_adapter.as_ref().is_some_and(|adapter| saved.same_setting(adapter))
+    });
+    let network = choose_adapter(&backups, preferred)?;
+    if let Some(network) = network {
+        if prompt(&format!("Restore the MAC setting on {} and turn off auto-spoof? [y/N] ", network.label()))?.as_deref() == Some("y") {
+            spoof::reset(store, network)?;
+            println!("Previous MAC setting restored. Auto-spoof is off.");
+        }
+    }
+    Ok(())
 }
 
 fn start(store: &Store) -> Result<()> {
@@ -94,8 +133,10 @@ fn config(store: &Store) -> Result<()> {
         Ok(enabled) => on_off(*enabled),
         Err(_) => "unavailable",
     };
-    println!("1. Tray [{}]\n2. Autostart [{}]\n3. Save accounts [{}]\n0. Back",
-        on_off(settings.tray), autostart_label, on_off(settings.remember_accounts));
+    let adapter = settings.spoof_adapter.as_ref().map_or_else(|| "choose".to_owned(), spoof::Network::label);
+    println!("1. Tray [{}]\n2. Autostart [{}]\n3. Save accounts [{}]\n4. Auto-spoof [{}]\n5. Delay [{} seconds]\n6. Spoof adapter [{}]\n0. Back",
+        on_off(settings.tray), autostart_label, on_off(settings.remember_accounts),
+        on_off(settings.auto_spoof), settings.spoof_delay_seconds(), adapter);
     match prompt("> ")?.as_deref() {
         Some("1") => {
             let _lock = store.lock()?;
@@ -126,9 +167,83 @@ fn config(store: &Store) -> Result<()> {
             store.set_remember_accounts(!settings.remember_accounts, &settings)?;
             println!("Account storage is {}.", on_off(!settings.remember_accounts));
         }
+        Some("4") => {
+            if settings.auto_spoof {
+                spoof::set_auto(store, None)?;
+                println!("Auto-spoof is off.");
+            } else {
+                let Some(network) = choose_connected_adapter(settings.spoof_adapter.as_ref())? else {
+                    return Ok(());
+                };
+                if prompt(&format!("Enable auto-spoof for {}? [y/N] ", network.label()))?.as_deref() == Some("y") {
+                    spoof::set_auto(store, Some(network))?;
+                    println!("Auto-spoof is on.");
+                }
+            }
+        }
+        Some("5") => {
+            if let Some(value) = prompt("Delay in seconds (0 restores the 10800-second default): ")? {
+                let seconds = value.parse::<u32>()
+                    .map_err(|_| anyhow::anyhow!("Enter a nonnegative whole number of seconds"))?;
+                let _lock = store.lock()?;
+                let mut settings = store.load()?;
+                settings.spoof_delay_seconds = seconds;
+                store.save(&settings)?;
+                println!("Auto-spoof delay is {} seconds.", settings.spoof_delay_seconds());
+            }
+        }
+        Some("6") => {
+            if let Some(network) = choose_connected_adapter(settings.spoof_adapter.as_ref())? {
+                let label = network.label();
+                spoof::select(store, network)?;
+                println!("Selected {label}.");
+            }
+        }
         _ => (),
     }
     Ok(())
+}
+
+fn choose_connected_adapter(preferred: Option<&spoof::Network>) -> Result<Option<spoof::Network>> {
+    let adapters = spoof::connected_networks()?;
+    if adapters.is_empty() {
+        bail!("Connect an Ethernet or Wi-Fi adapter first");
+    }
+    Ok(choose_adapter(&adapters, preferred)?.cloned())
+}
+
+fn choose_adapter<'a>(
+    adapters: &'a [spoof::Network],
+    preferred: Option<&spoof::Network>,
+) -> Result<Option<&'a spoof::Network>> {
+    choose_adapter_with_prompt(adapters, preferred, prompt)
+}
+
+fn choose_adapter_with_prompt<'a>(
+    adapters: &'a [spoof::Network],
+    preferred: Option<&spoof::Network>,
+    mut read_choice: impl FnMut(&str) -> io::Result<Option<String>>,
+) -> Result<Option<&'a spoof::Network>> {
+    for (index, adapter) in adapters.iter().enumerate() {
+        let marker = if preferred.is_some_and(|selected| adapter.same_connection(selected)) {
+            " [selected]"
+        } else {
+            ""
+        };
+        println!("{}. {}{marker}", index + 1, adapter.label());
+    }
+    println!("0. Back");
+    let count = adapters.len();
+    loop {
+        let Some(choice) = read_choice("Adapter number: ")? else {
+            return Ok(None);
+        };
+        match choice.parse::<usize>() {
+            Ok(0) => return Ok(None),
+            Ok(number) if number <= count => return Ok(Some(&adapters[number - 1])),
+            _ => println!("Choose an adapter from 1 to {count}, or enter 0 to go back."),
+        }
+    }
 }
 
 fn on_off(enabled: bool) -> &'static str {
@@ -172,4 +287,29 @@ fn prompt(label: &str) -> io::Result<Option<String>> {
         return Ok(None);
     }
     Ok(Some(input.trim().to_owned()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn picker_uses_one_based_numbers_and_retries_invalid_input() -> Result<()> {
+        let adapters: Vec<spoof::Network> = serde_json::from_str(r#"[
+            {"interface":"eth0","profile":"wired","name":"Wired","kind":"ethernet"},
+            {"interface":"wlan0","profile":"wifi","name":"Campus"}
+        ]"#)?;
+        let chosen = |answers: &[&str]| {
+            let mut answers = answers.iter();
+            choose_adapter_with_prompt(&adapters, Some(&adapters[1]), |_| {
+                Ok(answers.next().map(|value| (*value).to_owned()))
+            })
+        };
+
+        assert!(chosen(&["9", "", "1"])?.unwrap().same_connection(&adapters[0]));
+        assert!(chosen(&["2"])?.unwrap().same_connection(&adapters[1]));
+        assert!(chosen(&["0"])?.is_none());
+        assert!(chosen(&[])?.is_none());
+        Ok(())
+    }
 }

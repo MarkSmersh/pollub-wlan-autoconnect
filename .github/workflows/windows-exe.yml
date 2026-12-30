@@ -1,0 +1,40 @@
+name: Windows executable
+
+on:
+  push:
+    branches: [codex/spoof-adapter-exe]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build Windows x64 release
+        run: cargo build --release --target x86_64-pc-windows-msvc
+      - name: Check that the adapter picker is in Config
+        shell: pwsh
+        run: |
+          $exe = 'target/x86_64-pc-windows-msvc/release/pollub-wlan-autoconnect.exe'
+          $menu = ('3', '0', '0' | & $exe) -join "`n"
+          if ($LASTEXITCODE -ne 0 -or $menu -notmatch '6\. Spoof adapter \[choose\]') {
+            throw "The adapter selection option did not appear.`n$menu"
+          }
+      - name: Publish the Windows executable on this branch
+        shell: pwsh
+        run: |
+          $exe = 'target/x86_64-pc-windows-msvc/release/pollub-wlan-autoconnect.exe'
+          Get-FileHash -LiteralPath $exe -Algorithm SHA256 | Format-List
+          New-Item -ItemType Directory -Force -Path 'downloads' | Out-Null
+          Copy-Item -LiteralPath $exe -Destination 'downloads/pollub-wlan-autoconnect.exe'
+          git add -- downloads/pollub-wlan-autoconnect.exe
+          git diff --cached --quiet
+          if ($LASTEXITCODE -eq 0) { exit 0 }
+          if ($LASTEXITCODE -ne 1) { exit $LASTEXITCODE }
+          git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' commit -m 'Add the Windows x64 adapter-selection build'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          git push origin HEAD:refs/heads/codex/spoof-adapter-exe
+          exit $LASTEXITCODE

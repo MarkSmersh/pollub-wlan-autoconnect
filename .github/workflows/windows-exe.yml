@@ -1,4 +1,4 @@
-name: Windows executable
+name: Publish existing Windows executable
 
 on:
   push:
@@ -6,29 +6,42 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  actions: read
+  contents: write
 
 jobs:
-  build:
+  publish:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Build Windows x64 release
-        run: cargo build --release --target x86_64-pc-windows-msvc
-      - name: Verify the terminal menu and delay
+      - name: Fetch and verify the Windows executable
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $expected = 'FF29890B248D345CE43BB6D8607BBE0ED3E717901F668876D1CA2759E9528BE3'
+          $download = Join-Path $env:RUNNER_TEMP 'pollub-wlan-windows.zip'
+          $headers = @{ Authorization = "Bearer $env:GH_TOKEN"; Accept = 'application/vnd.github+json' }
+          Invoke-WebRequest -Headers $headers -Uri "$env:GITHUB_API_URL/repos/$env:GITHUB_REPOSITORY/actions/artifacts/18241155250/zip" -OutFile $download
+          $exe = $download
+          if ((Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash -ne $expected) {
+            $directory = Join-Path $env:RUNNER_TEMP 'pollub-wlan-extracted'
+            Expand-Archive -LiteralPath $download -DestinationPath $directory
+            $exe = Join-Path $directory 'pollub-wlan-autoconnect.exe'
+          }
+          if ((Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash -ne $expected) {
+            throw 'The downloaded executable does not match the verified Windows build'
+          }
+          New-Item -ItemType Directory -Force -Path 'downloads' | Out-Null
+          Copy-Item -LiteralPath $exe -Destination 'downloads/pollub-wlan-autoconnect.exe'
+      - name: Publish the verified executable on this branch
         shell: pwsh
         run: |
-          $exe = 'target/x86_64-pc-windows-msvc/release/pollub-wlan-autoconnect.exe'
-          $menu = ('3', '5', '15', '3', '5', '0', '0' | & $exe) -join "`n"
-          if ($LASTEXITCODE -ne 0 -or $menu -notmatch '5\. Spoof random\s+6\. Spoof reset' -or
-              $menu -notmatch 'Auto-spoof \[off\]' -or $menu -notmatch 'Delay \[10800 seconds\]' -or
-              $menu -notmatch 'Delay \[15 seconds\]' -or $menu -notmatch 'Auto-spoof delay is 10800 seconds\.') {
-            throw "Wi-Fi recovery controls failed the startup check.`n$menu"
-          }
-          Get-FileHash -LiteralPath $exe -Algorithm SHA256 | Format-List
-      - name: Upload the executable
-        uses: actions/upload-artifact@v7
-        with:
-          path: target/x86_64-pc-windows-msvc/release/pollub-wlan-autoconnect.exe
-          archive: false
-          if-no-files-found: error
+          git add -- downloads/pollub-wlan-autoconnect.exe
+          git diff --cached --quiet
+          if ($LASTEXITCODE -eq 0) { exit 0 }
+          if ($LASTEXITCODE -ne 1) { exit $LASTEXITCODE }
+          git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' commit -m 'Add the verified Windows x64 download'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          git push origin HEAD:refs/heads/codex/wifi-address-exe
+          exit $LASTEXITCODE

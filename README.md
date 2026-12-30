@@ -4,13 +4,13 @@ Sign in to the POLLUB PacketFence portal from your terminal or run the login ses
 
 ## Install
 
-Build with stable Rust using `cargo install --path .`. Keep the installed executable at a stable path when using autostart. Run `pollub-wlan-autoconnect` to open the menu.
+Build with stable Rust using `cargo install --path .`. Keep the installed executable at a stable path when using autostart. Run `pollub-wlan-autoconnect` in a terminal to open the Ratatui interface. Use **Tab** or **1–3** to switch pages, **↑/↓** to move, **Enter** to act, **Esc** to close a dialog, and **q** to quit. The text menu is also available when stdin or stdout is redirected.
 
 | Menu | Use |
 | --- | --- |
 | **Start** | Sign in with the selected account or enter one-time credentials. |
 | **Accounts** | Add or update an account, select the account for future sessions, or remove an account. |
-| **Config** | Toggle the tray, autostart, and account storage. |
+| **Config** | Manage the tray, autostart, account storage, and MAC rotation preferences. |
 | **Stop** | Stop the active login session. |
 | **Spoof random** | Choose a connected Ethernet or Wi-Fi adapter and apply a new private MAC address. |
 | **Spoof reset** | Choose a previously changed adapter or profile, restore its saved MAC setting, and disable auto-spoof. |

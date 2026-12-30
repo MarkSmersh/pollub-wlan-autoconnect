@@ -47,7 +47,17 @@ impl<'a> Session<'a> {
         foreground: bool,
         ready: impl FnOnce(),
     ) -> Result<()> {
-        let quit = AtomicBool::new(false);
+        self.run_until(credentials, use_tray, foreground, ready, &AtomicBool::new(false))
+    }
+
+    pub fn run_until(
+        &self,
+        credentials: Credentials,
+        use_tray: bool,
+        foreground: bool,
+        ready: impl FnOnce(),
+        quit: &AtomicBool,
+    ) -> Result<()> {
         let poll_stop = async {
             while !quit.load(Ordering::Relaxed) && !self.store.dir.join("stop").exists() {
                 tokio::time::sleep(Duration::from_millis(500)).await;
@@ -97,6 +107,14 @@ pub fn stop(store: &Store) -> Result<bool> {
             Ok(true)
         }
         Err(TryLockError::Error(error)) => Err(error.into()),
+    }
+}
+
+pub fn is_running(store: &Store) -> io::Result<bool> {
+    match store.lock_file("session.lock")?.try_lock() {
+        Ok(()) => Ok(false),
+        Err(TryLockError::WouldBlock) => Ok(true),
+        Err(TryLockError::Error(error)) => Err(error),
     }
 }
 

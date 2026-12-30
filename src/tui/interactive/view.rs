@@ -208,6 +208,8 @@ fn draw_status(frame: &mut Frame, app: &App<'_>, area: Rect) {
     if let Some(seconds) = app.auto_spoof_seconds {
         let countdown = Line::styled(format!("Next MAC change in {seconds} seconds"), strong(ACCENT));
         frame.render_widget(Paragraph::new(vec![countdown, line]), area);
+    } else if app.notice.as_ref().is_some_and(|notice| notice.error) {
+        frame.render_widget(Paragraph::new(line).wrap(Wrap { trim: true }), area);
     } else {
         frame.render_widget(Paragraph::new(line).block(Block::default().padding(Padding::top(1))), area);
     }

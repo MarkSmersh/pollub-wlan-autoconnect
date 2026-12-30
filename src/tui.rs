@@ -216,6 +216,14 @@ fn choose_adapter<'a>(
     adapters: &'a [spoof::Network],
     preferred: Option<&spoof::Network>,
 ) -> Result<Option<&'a spoof::Network>> {
+    choose_adapter_with_prompt(adapters, preferred, prompt)
+}
+
+fn choose_adapter_with_prompt<'a>(
+    adapters: &'a [spoof::Network],
+    preferred: Option<&spoof::Network>,
+    mut read_choice: impl FnMut(&str) -> io::Result<Option<String>>,
+) -> Result<Option<&'a spoof::Network>> {
     for (index, adapter) in adapters.iter().enumerate() {
         let marker = if preferred.is_some_and(|selected| adapter.same_connection(selected)) {
             " [selected]"
@@ -227,7 +235,7 @@ fn choose_adapter<'a>(
     println!("0. Back");
     let count = adapters.len();
     loop {
-        let Some(choice) = prompt("Adapter number: ")? else {
+        let Some(choice) = read_choice("Adapter number: ")? else {
             return Ok(None);
         };
         match choice.parse::<usize>() {
@@ -279,4 +287,29 @@ fn prompt(label: &str) -> io::Result<Option<String>> {
         return Ok(None);
     }
     Ok(Some(input.trim().to_owned()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn picker_uses_one_based_numbers_and_retries_invalid_input() -> Result<()> {
+        let adapters: Vec<spoof::Network> = serde_json::from_str(r#"[
+            {"interface":"eth0","profile":"wired","name":"Wired","kind":"ethernet"},
+            {"interface":"wlan0","profile":"wifi","name":"Campus"}
+        ]"#)?;
+        let chosen = |answers: &[&str]| {
+            let mut answers = answers.iter();
+            choose_adapter_with_prompt(&adapters, Some(&adapters[1]), |_| {
+                Ok(answers.next().map(|value| (*value).to_owned()))
+            })
+        };
+
+        assert!(chosen(&["9", "", "1"])?.unwrap().same_connection(&adapters[0]));
+        assert!(chosen(&["2"])?.unwrap().same_connection(&adapters[1]));
+        assert!(chosen(&["0"])?.is_none());
+        assert!(chosen(&[])?.is_none());
+        Ok(())
+    }
 }

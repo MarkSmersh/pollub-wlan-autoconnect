@@ -12,13 +12,21 @@ const URL: &str = "http://packetfence.pollub/signup";
 const RETRY_DELAY: Duration = Duration::from_secs(5);
 const MAX_REJECTIONS: u8 = 20;
 
+#[cfg(test)]
+mod tests;
+
 pub async fn connect(
     store: &Store,
     credentials: Credentials,
-    mut status: impl FnMut(&str),
+    status: impl FnMut(&str),
     stop: impl Future<Output = ()>,
 ) -> Result<()> {
-    let client = Client::builder()
+    let client = portal_client().build()?;
+    login_loop(store, &client, URL, credentials, RETRY_DELAY, status, stop).await
+}
+
+fn portal_client() -> reqwest::ClientBuilder {
+    Client::builder()
         .timeout(Duration::from_secs(15))
         .redirect(reqwest::redirect::Policy::custom(|redirect| {
             if redirect.previous().len() >= 10 {
@@ -36,7 +44,17 @@ pub async fn connect(
                 redirect.stop()
             }
         }))
-        .build()?;
+}
+
+async fn login_loop(
+    store: &Store,
+    client: &Client,
+    url: &str,
+    credentials: Credentials,
+    retry_delay: Duration,
+    mut status: impl FnMut(&str),
+    stop: impl Future<Output = ()>,
+) -> Result<()> {
     let form = [
         ("fields[username]", credentials.username.as_str()),
         ("fields[password]", credentials.password.as_str()),
@@ -48,7 +66,7 @@ pub async fn connect(
             status("Contacting the campus login portal");
             let mut rejections = 0;
             loop {
-                match submit(&client, &form).await {
+                match submit(client, url, &form).await {
                     Attempt::Accepted => {
                         rejections = 0;
                         status("Registered. Network access may take a moment");
@@ -65,7 +83,7 @@ pub async fn connect(
                         status("Portal did not accept the login. Retrying");
                     }
                 }
-                tokio::time::sleep(RETRY_DELAY).await;
+                tokio::time::sleep(retry_delay).await;
             }
         } => result,
         _ = stop => Ok(()),
@@ -96,8 +114,8 @@ enum Attempt {
     Unavailable,
 }
 
-async fn submit(client: &Client, form: &[(&str, &str)]) -> Attempt {
-    let Ok(response) = client.post(URL).form(form).send().await else {
+async fn submit(client: &Client, url: &str, form: &[(&str, &str)]) -> Attempt {
+    let Ok(response) = client.post(url).form(form).send().await else {
         return Attempt::Unavailable;
     };
     if response.status().is_server_error() {

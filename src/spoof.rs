@@ -144,18 +144,27 @@ pub fn randomize_if_enabled(store: &Store, network: &Network) -> Result<bool> {
 
 fn change(store: &Store, network: &Network) -> Result<()> {
     require_connected(network)?;
+    change_address(store, network, backend::read_setting, backend::apply)
+}
+
+fn change_address(
+    store: &Store,
+    network: &Network,
+    mut read_setting: impl FnMut(&Network) -> Result<String>,
+    mut apply_setting: impl FnMut(&Network, &str, bool) -> Result<()>,
+) -> Result<()> {
     let address = random_address()?;
     let mut backups = load_backups(store)?;
     let new_backup = !backups.iter().any(|saved| saved.network.same_setting(network));
-    let original = backend::read_setting(network)?;
+    let original = read_setting(network)?;
     if new_backup {
         backups.push(Backup { network: network.clone(), original_setting: original.clone() });
         save_backups(store, &backups)?;
     }
-    if let Err(error) = backend::apply(network, &address, true) {
-        let restore = match backend::read_setting(network) {
+    if let Err(error) = apply_setting(network, &address, true) {
+        let restore = match read_setting(network) {
             Ok(current) if current == original => Ok(()),
-            _ => backend::apply(network, &original, false),
+            _ => apply_setting(network, &original, false),
         };
         return match restore {
             Ok(()) => {
@@ -178,6 +187,14 @@ pub fn saved_networks(store: &Store) -> Result<Vec<Network>> {
 }
 
 pub fn reset(store: &Store, network: &Network) -> Result<()> {
+    restore_address(store, network, |network, value| backend::apply(network, value, false))
+}
+
+fn restore_address(
+    store: &Store,
+    network: &Network,
+    apply_setting: impl FnOnce(&Network, &str) -> Result<()>,
+) -> Result<()> {
     let _operation = lock(store)?;
     let mut backups = load_backups(store)?;
     let index = backups.iter().position(|saved| saved.network.same_setting(network))
@@ -190,7 +207,7 @@ pub fn reset(store: &Store, network: &Network) -> Result<()> {
     }
 
     let backup = &backups[index];
-    backend::apply(&backup.network, &backup.original_setting, false)?;
+    apply_setting(&backup.network, &backup.original_setting)?;
     backups.remove(index);
     save_backups(store, &backups)
 }
@@ -247,7 +264,111 @@ mod backend {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::RefCell;
+
     use super::*;
+
+    fn adapter(interface: &str, kind: AdapterKind) -> Network {
+        Network {
+            interface: interface.into(),
+            profile: format!("profile-{interface}"),
+            name: "Test network".into(),
+            adapter_name: interface.into(),
+            kind,
+        }
+    }
+
+    #[test]
+    fn rotations_keep_each_adapters_original_setting_and_reset_independently() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let store = Store { dir: directory.path().into() };
+        let wired = adapter("wired", AdapterKind::Ethernet);
+        let wireless = adapter("wireless", AdapterKind::Wifi);
+        let wired_setting = RefCell::new("original-wired".to_owned());
+        let wireless_setting = RefCell::new("original-wireless".to_owned());
+
+        for (network, setting) in [(&wired, &wired_setting), (&wired, &wired_setting), (&wireless, &wireless_setting)] {
+            change_address(&store, network, |_| Ok(setting.borrow().clone()), |_, value, rotating| {
+                assert!(rotating);
+                assert_eq!(saved_networks(&store)?.iter().filter(|saved| saved.same_setting(network)).count(), 1);
+                setting.replace(value.to_owned());
+                Ok(())
+            })?;
+        }
+
+        restore_address(&store, &wired, |network, value| {
+            assert!(network.same_connection(&wired));
+            assert_eq!(value, "original-wired");
+            Ok(())
+        })?;
+        let remaining = saved_networks(&store)?;
+        assert_eq!(remaining.len(), 1);
+        assert!(remaining[0].same_connection(&wireless));
+        restore_address(&store, &wireless, |_, value| {
+            assert_eq!(value, "original-wireless");
+            Ok(())
+        })?;
+        assert!(!store.dir.join(BACKUP_FILE).exists());
+        Ok(())
+    }
+
+    #[test]
+    fn a_failed_rotation_restores_the_original_setting() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let store = Store { dir: directory.path().into() };
+        let wired = adapter("wired", AdapterKind::Ethernet);
+        let setting = RefCell::new("original".to_owned());
+
+        let result = change_address(&store, &wired, |_| Ok(setting.borrow().clone()), |_, value, rotating| {
+            setting.replace(value.to_owned());
+            if rotating {
+                bail!("Driver could not activate the new setting");
+            }
+            Ok(())
+        });
+
+        assert_eq!(result.unwrap_err().to_string(), "Driver could not activate the new setting");
+        assert_eq!(setting.into_inner(), "original");
+        assert!(saved_networks(&store)?.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn failed_restore_retains_the_legacy_backup_for_a_retry() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let store = Store { dir: directory.path().into() };
+        let wireless = adapter("wlan0", AdapterKind::Wifi);
+        store.write(BACKUP_FILE, br#"{"network":{"interface":"wlan0","profile":"profile-wlan0","name":"Campus"},"original_setting":""}"#)?;
+
+        assert!(restore_address(&store, &wireless, |_, _| anyhow::bail!("Adapter unavailable")).is_err());
+        let saved = saved_networks(&store)?;
+        assert_eq!(saved.len(), 1);
+        assert!(saved[0].same_connection(&wireless));
+        restore_address(&store, &wireless, |_, value| {
+            assert_eq!(value, "");
+            Ok(())
+        })?;
+        assert!(saved_networks(&store)?.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn auto_spoof_skips_a_disabled_or_changed_target() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let store = Store { dir: directory.path().into() };
+        let wired = adapter("wired", AdapterKind::Ethernet);
+        let wireless = adapter("wireless", AdapterKind::Wifi);
+        let mut settings = store.load()?;
+        settings.spoof_adapter = Some(wired.clone());
+        store.save(&settings)?;
+        assert!(!randomize_if_enabled(&store, &wired)?);
+
+        settings.auto_spoof = true;
+        store.save(&settings)?;
+        assert!(!randomize_if_enabled(&store, &wireless)?);
+        assert!(saved_networks(&store)?.is_empty());
+        Ok(())
+    }
 
     #[test]
     fn address_is_unicast_and_locally_administered() -> Result<()> {

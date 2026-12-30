@@ -56,14 +56,10 @@ fn spoof_reset(store: &Store) -> Result<()> {
         return Ok(());
     }
     let settings = store.load()?;
-    let network = if backups.len() == 1 {
-        Some(&backups[0])
-    } else {
-        let preferred = backups.iter().find(|saved| {
-            settings.spoof_adapter.as_ref().is_some_and(|adapter| saved.same_setting(adapter))
-        });
-        choose_adapter(&backups, preferred)?
-    };
+    let preferred = backups.iter().find(|saved| {
+        settings.spoof_adapter.as_ref().is_some_and(|adapter| saved.same_setting(adapter))
+    });
+    let network = choose_adapter(&backups, preferred)?;
     if let Some(network) = network {
         if prompt(&format!("Restore the MAC setting on {} and turn off auto-spoof? [y/N] ", network.label()))?.as_deref() == Some("y") {
             spoof::reset(store, network)?;
@@ -176,12 +172,8 @@ fn config(store: &Store) -> Result<()> {
                 spoof::set_auto(store, None)?;
                 println!("Auto-spoof is off.");
             } else {
-                let network = match settings.spoof_adapter {
-                    Some(network) => network,
-                    None => match choose_connected_adapter(None)? {
-                        Some(network) => network,
-                        None => return Ok(()),
-                    },
+                let Some(network) = choose_connected_adapter(settings.spoof_adapter.as_ref())? else {
+                    return Ok(());
                 };
                 if prompt(&format!("Enable auto-spoof for {}? [y/N] ", network.label()))?.as_deref() == Some("y") {
                     spoof::set_auto(store, Some(network))?;
@@ -224,26 +216,24 @@ fn choose_adapter<'a>(
     adapters: &'a [spoof::Network],
     preferred: Option<&spoof::Network>,
 ) -> Result<Option<&'a spoof::Network>> {
-    let default = adapters.iter().position(|adapter| {
-        preferred.is_some_and(|selected| adapter.same_connection(selected))
-    });
     for (index, adapter) in adapters.iter().enumerate() {
-        let marker = if Some(index) == default { " [selected]" } else { "" };
+        let marker = if preferred.is_some_and(|selected| adapter.same_connection(selected)) {
+            " [selected]"
+        } else {
+            ""
+        };
         println!("{}. {}{marker}", index + 1, adapter.label());
     }
-    let label = if default.is_some() {
-        "Adapter number (Enter uses selected, 0 to go back): "
-    } else {
-        "Adapter number (0 to go back): "
-    };
-    match prompt(label)?.as_deref() {
-        None | Some("0") => Ok(None),
-        Some("") if default.is_some() => Ok(default.and_then(|index| adapters.get(index))),
-        Some(choice) => {
-            let index = choice.parse::<usize>().ok().and_then(|n| n.checked_sub(1));
-            let adapter = index.and_then(|n| adapters.get(n))
-                .ok_or_else(|| anyhow::anyhow!("Choose one of the listed adapters"))?;
-            Ok(Some(adapter))
+    println!("0. Back");
+    let count = adapters.len();
+    loop {
+        let Some(choice) = prompt("Adapter number: ")? else {
+            return Ok(None);
+        };
+        match choice.parse::<usize>() {
+            Ok(0) => return Ok(None),
+            Ok(number) if number <= count => return Ok(Some(&adapters[number - 1])),
+            _ => println!("Choose an adapter from 1 to {count}, or enter 0 to go back."),
         }
     }
 }

@@ -4,9 +4,11 @@ use tray_icon::{
     Icon, TrayIcon, TrayIconBuilder,
 };
 
-fn build() -> Result<(TrayIcon, MenuId)> {
+fn build() -> Result<(TrayIcon, MenuId, MenuId)> {
     let menu = Menu::new();
+    let open = MenuItem::new("Open POLLUB WLAN", true, None);
     let quit = MenuItem::new("Quit POLLUB WLAN", true, None);
+    menu.append(&open)?;
     menu.append(&quit)?;
 
     // Draw a small Wi-Fi glyph for the native tray or menu bar.
@@ -30,19 +32,22 @@ fn build() -> Result<(TrayIcon, MenuId)> {
         .with_menu(Box::new(menu))
         .with_icon(Icon::from_rgba(rgba, 24, 24)?)
         .build()?;
-    Ok((tray, quit.id().clone()))
+    Ok((tray, open.id().clone(), quit.id().clone()))
 }
 
 #[cfg(target_os = "linux")]
-pub fn run(ready: impl FnOnce(), finished: impl Fn() -> bool) -> Result<()> {
+pub fn run(ready: impl FnOnce(), finished: impl Fn() -> bool, mut reopen: impl FnMut()) -> Result<()> {
     use std::time::Duration;
 
-    let (_tray, quit) = build()?;
+    let (_tray, open, quit) = build()?;
     ready();
     while !finished() {
         if let Ok(event) = MenuEvent::receiver().recv_timeout(Duration::from_millis(500)) {
             if event.id == quit {
                 break;
+            }
+            if event.id == open {
+                reopen();
             }
         }
     }
@@ -50,7 +55,7 @@ pub fn run(ready: impl FnOnce(), finished: impl Fn() -> bool) -> Result<()> {
 }
 
 #[cfg(any(target_os = "macos", target_os = "windows"))]
-pub fn run(ready: impl FnOnce(), finished: impl Fn() -> bool) -> Result<()> {
+pub fn run(ready: impl FnOnce(), finished: impl Fn() -> bool, reopen: impl FnMut()) -> Result<()> {
     use std::{sync::Arc, time::{Duration, Instant}};
     use winit::{
         application::ApplicationHandler,
@@ -59,14 +64,15 @@ pub fn run(ready: impl FnOnce(), finished: impl Fn() -> bool) -> Result<()> {
         window::WindowId,
     };
 
-    struct App<R, F> {
+    struct App<R, F, O> {
         ready: Option<R>,
         finished: F,
-        tray: Option<(TrayIcon, MenuId)>,
+        reopen: O,
+        tray: Option<(TrayIcon, MenuId, MenuId)>,
         error: Option<anyhow::Error>,
     }
 
-    impl<R: FnOnce(), F: Fn() -> bool> ApplicationHandler<MenuEvent> for App<R, F> {
+    impl<R: FnOnce(), F: Fn() -> bool, O: FnMut()> ApplicationHandler<MenuEvent> for App<R, F, O> {
         fn new_events(&mut self, event_loop: &ActiveEventLoop, cause: StartCause) {
             if cause == StartCause::Init {
                 match build() {
@@ -89,9 +95,11 @@ pub fn run(ready: impl FnOnce(), finished: impl Fn() -> bool) -> Result<()> {
         fn window_event(&mut self, _: &ActiveEventLoop, _: WindowId, _: WindowEvent) {}
 
         fn user_event(&mut self, event_loop: &ActiveEventLoop, event: MenuEvent) {
-            if let Some((_, quit)) = &self.tray {
+            if let Some((_, open, quit)) = &self.tray {
                 if &event.id == quit {
                     event_loop.exit();
+                } else if &event.id == open {
+                    (self.reopen)();
                 }
             }
         }
@@ -123,6 +131,7 @@ pub fn run(ready: impl FnOnce(), finished: impl Fn() -> bool) -> Result<()> {
     let mut app = App {
         ready: Some(ready),
         finished,
+        reopen,
         tray: None,
         error: None,
     };

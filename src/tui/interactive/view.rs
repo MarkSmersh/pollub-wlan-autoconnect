@@ -2,15 +2,18 @@ use ratatui::{
     layout::{Alignment, Constraint, Layout, Margin, Rect},
     style::{Color, Modifier, Style},
     text::{Line, Span, Text},
-    widgets::{Block, BorderType, Borders, Clear, List, ListItem, ListState, Padding, Paragraph, Wrap},
+    widgets::{Block, Clear, List, ListItem, ListState, Padding, Paragraph, Wrap},
     Frame,
 };
 
-use super::{safe_text, App, Dialog, Page, PickerAction, CONFIG_FIELDS, HOME_ACTIONS};
+use super::{safe_text, App, Dialog, Page, PickerAction, CONFIG_FIELDS, HOME_ACTIONS, SPOOF_ACTIONS};
 
+#[cfg(not(windows))]
 const BACKGROUND: Color = Color::Rgb(13, 19, 30);
+#[cfg(windows)]
+const BACKGROUND: Color = Color::Reset;
+const DARK: Color = Color::Rgb(13, 19, 30);
 const PANEL: Color = Color::Rgb(21, 31, 48);
-const BORDER: Color = Color::Rgb(63, 83, 109);
 const INK: Color = Color::Rgb(234, 242, 255);
 const MUTED: Color = Color::Rgb(157, 177, 205);
 const ACCENT: Color = Color::Rgb(104, 239, 211);
@@ -28,7 +31,7 @@ pub(super) fn draw(frame: &mut Frame, app: &App<'_>) {
         return;
     }
 
-    let inner = area.inner(Margin { horizontal: 2, vertical: 1 });
+    let inner = area.inner(Margin { horizontal: 1, vertical: 0 });
     let [header, tabs, content, status, shortcuts] = Layout::vertical([
         Constraint::Length(3),
         Constraint::Length(2),
@@ -44,6 +47,7 @@ pub(super) fn draw(frame: &mut Frame, app: &App<'_>) {
         Page::Start => draw_start(frame, app, content),
         Page::Accounts => draw_accounts(frame, app, content),
         Page::Config => draw_config(frame, app, content),
+        Page::Spoof => draw_list(frame, content, "MAC address", SPOOF_ACTIONS.into_iter().map(ListItem::new), Some(app.row())),
     }
 
     draw_status(frame, app, status);
@@ -58,7 +62,7 @@ fn draw_header(frame: &mut Frame, app: &App<'_>, area: Rect) {
     let [title, status] = Layout::horizontal([Constraint::Fill(1), Constraint::Length(20)]).areas(area);
     let brand = Line::from(vec![
         Span::styled("◈  ", Style::new().fg(ACCENT)),
-        Span::styled("POLLUB WLAN", strong(INK)),
+        Span::styled("POLLUB WLAN", strong(if cfg!(windows) { Color::Reset } else { INK })),
     ]);
     frame.render_widget(Paragraph::new(brand), title);
     let (label, color) = if app.running { ("●  SIGN-IN ACTIVE", ACCENT) } else { ("○  IDLE", MUTED) };
@@ -72,7 +76,7 @@ fn draw_tabs(frame: &mut Frame, page: Page, area: Rect) {
     let mut tabs = Vec::new();
     for tab in Page::ALL {
         let style = if tab == page {
-            strong(BACKGROUND).bg(ACCENT)
+            strong(DARK).bg(ACCENT)
         } else {
             Style::new().fg(MUTED).bg(PANEL)
         };
@@ -198,8 +202,8 @@ fn draw_status(frame: &mut Frame, app: &App<'_>, area: Rect) {
         ("STATUS", "Ready to sign in".into(), MUTED)
     };
     let line = Line::from(vec![
-        Span::styled(format!(" {label} "), strong(BACKGROUND).bg(color)),
-        Span::styled(format!("  {message}"), Style::new().fg(INK)),
+        Span::styled(format!(" {label} "), strong(DARK).bg(color)),
+        Span::styled(format!("  {message}"), Style::new().fg(if cfg!(windows) { Color::Reset } else { INK })),
     ]);
     frame.render_widget(
         Paragraph::new(line).block(Block::default().padding(Padding::top(1))),
@@ -224,7 +228,7 @@ fn draw_shortcuts(frame: &mut Frame, app: &App<'_>, area: Rect) {
     };
     let hints = shortcuts.iter().flat_map(|(key, label)| [
         Span::styled(*key, strong(ACCENT)),
-        Span::styled(format!(" {label}    "), Style::new().fg(MUTED)),
+        Span::styled(format!(" {label}    "), Style::new().fg(if cfg!(windows) { Color::Reset } else { MUTED })),
     ]).collect::<Vec<_>>();
     frame.render_widget(Paragraph::new(Line::from(hints)), area);
 }
@@ -321,9 +325,6 @@ fn draw_selectable<'a>(
 fn panel(title: &str) -> Block<'_> {
     Block::default()
         .title(Line::styled(format!(" {title} "), strong(INK)))
-        .borders(Borders::ALL)
-        .border_type(BorderType::Rounded)
-        .border_style(Style::new().fg(BORDER))
         .style(Style::new().bg(PANEL).fg(INK))
         .padding(Padding::new(2, 2, 1, 0))
 }
@@ -371,6 +372,10 @@ mod tests {
         let store = Store { dir: root.path().into() };
         let mut app = App::new(&store)?;
         assert!(screen(&app)?.contains("Start sign-in"));
+        assert!(!screen(&app)?.contains("Spoof random"));
+        app.page = Page::Spoof;
+        assert!(screen(&app)?.contains("Spoof random"));
+        assert!(screen(&app)?.contains("Spoof reset"));
         app.page = Page::Accounts;
         app.settings.accounts.push("student@example.test".into());
         assert!(screen(&app)?.contains("student@example.test"));

@@ -1,6 +1,7 @@
 use std::{
     fs::{self, File},
     io,
+    net::IpAddr,
 };
 
 use anyhow::{bail, Context, Result};
@@ -38,6 +39,12 @@ pub struct Network {
     adapter_name: String,
     #[serde(default)]
     kind: AdapterKind,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ConnectionAddresses {
+    pub local: IpAddr,
+    pub remote: IpAddr,
 }
 
 impl Network {
@@ -96,6 +103,26 @@ pub fn check_network(network: &Network) -> Result<()> {
     require_connected(network)?;
     backend::read_setting(network)?;
     Ok(())
+}
+
+pub fn connections_use_adapter(network: &Network, connections: &[ConnectionAddresses]) -> Result<bool> {
+    verify_connections(network, connections, backend::connection_uses_adapter)
+}
+
+fn verify_connections(
+    network: &Network,
+    connections: &[ConnectionAddresses],
+    mut uses_adapter: impl FnMut(&Network, &ConnectionAddresses) -> Result<bool>,
+) -> Result<bool> {
+    if connections.is_empty() {
+        return Ok(false);
+    }
+    for connection in connections {
+        if !uses_adapter(network, connection)? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 fn require_connected(network: &Network) -> Result<()> {
@@ -257,6 +284,10 @@ mod backend {
         unsupported()
     }
 
+    pub fn connection_uses_adapter(_: &Network, _: &ConnectionAddresses) -> Result<bool> {
+        unsupported()
+    }
+
     pub fn apply(_: &Network, _: &str, _: bool) -> Result<()> {
         unsupported()
     }
@@ -367,6 +398,23 @@ mod tests {
         store.save(&settings)?;
         assert!(!randomize_if_enabled(&store, &wireless)?);
         assert!(saved_networks(&store)?.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn every_portal_hop_must_use_the_selected_adapter() -> Result<()> {
+        let wifi = adapter("wifi", AdapterKind::Wifi);
+        let wifi_address: IpAddr = "192.0.2.20".parse()?;
+        let ethernet_address: IpAddr = "192.0.2.10".parse()?;
+        let remote: IpAddr = "192.0.2.1".parse()?;
+        let wifi_hop = ConnectionAddresses { local: wifi_address, remote };
+        let ethernet_hop = ConnectionAddresses { local: ethernet_address, remote };
+        let verifier = |_: &Network, hop: &ConnectionAddresses| Ok(hop.local == wifi_address);
+
+        assert!(verify_connections(&wifi, &[wifi_hop], verifier)?);
+        assert!(!verify_connections(&wifi, &[ethernet_hop, wifi_hop], verifier)?);
+        assert!(!verify_connections(&wifi, &[wifi_hop, ethernet_hop], verifier)?);
+        assert!(!verify_connections(&wifi, &[], verifier)?);
         Ok(())
     }
 

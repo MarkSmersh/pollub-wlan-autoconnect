@@ -21,16 +21,22 @@ const RATE_LIMITED: Reply = ("429 Too Many Requests", "Retry-After: 0\r\n", "");
 async fn mock_portal(
     replies: Vec<Reply>,
 ) -> Result<(String, JoinHandle<Result<Vec<String>>>)> {
+    mock_portal_requests(replies.into_iter().map(|reply| ("POST /signup HTTP/1.1\r\n", reply)).collect()).await
+}
+
+async fn mock_portal_requests(
+    replies: Vec<(&'static str, Reply)>,
+) -> Result<(String, JoinHandle<Result<Vec<String>>>)> {
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let url = format!("http://{}/signup", listener.local_addr()?);
     let server = tokio::spawn(async move {
         let mut forms = Vec::new();
-        for (status, headers, body) in replies {
+        for (request_line, (status, headers, body)) in replies {
             let (socket, _) = listener.accept().await?;
             let mut socket = BufReader::new(socket);
             let mut line = String::new();
             socket.read_line(&mut line).await?;
-            ensure!(line == "POST /signup HTTP/1.1\r\n", "Unexpected request line");
+            ensure!(line == request_line, "Unexpected request line");
 
             let mut length = None;
             loop {
@@ -46,7 +52,12 @@ async fn mock_portal(
                 }
             }
 
-            let mut form = vec![0; length.context("Missing request length")?];
+            let length = if request_line.starts_with("GET ") {
+                length.unwrap_or_default()
+            } else {
+                length.context("Missing request length")?
+            };
+            let mut form = vec![0; length];
             socket.read_exact(&mut form).await?;
             forms.push(String::from_utf8(form)?);
             let response = format!(
@@ -226,6 +237,62 @@ fn network_fixture(interface: &str) -> Result<Network> {
         "profile": "campus-profile",
         "name": "Test campus network",
     }))?)
+}
+
+#[tokio::test]
+async fn successful_login_records_the_socket_addresses_across_a_redirect() -> Result<()> {
+    let (url, server) = mock_portal_requests(vec![
+        ("POST /signup HTTP/1.1\r\n", ("307 Temporary Redirect", "Location: /retry\r\n", "")),
+        ("POST /retry HTTP/1.1\r\n", ("302 Found", "Location: /registered\r\n", "")),
+        ("GET /registered HTTP/1.1\r\n", ACCEPTED),
+    ]).await?;
+    let client = portal_client().no_proxy().build()?;
+    let attempt = timeout(
+        TEST_LIMIT,
+        submit(&client, &url, &[("fields[username]", "test@example.test")]),
+    ).await?;
+    let loopback = "127.0.0.1".parse()?;
+    assert_eq!(
+        attempt,
+        Attempt::Accepted(Some(vec![ConnectionAddresses { local: loopback, remote: loopback }])),
+    );
+    let forms = timeout(TEST_LIMIT, server).await?.context("Mock portal task failed")??;
+    assert_eq!(forms.len(), 3);
+    assert_eq!(forms[0], forms[1]);
+    assert!(forms[2].is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn successful_login_on_another_adapter_does_not_start_auto_spoof() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let store = Store { dir: directory.path().into() };
+    let selected = network_fixture("wifi")?;
+    let mut settings = store.load()?;
+    settings.auto_spoof = true;
+    settings.spoof_adapter = Some(selected.clone());
+    store.save(&settings)?;
+
+    let ethernet_address = "192.0.2.10".parse()?;
+    let wifi_address = "192.0.2.20".parse()?;
+    let connection = ConnectionAddresses {
+        local: ethernet_address,
+        remote: "192.0.2.1".parse()?,
+    };
+    let mut states = Vec::new();
+    after_login(
+        &store,
+        Some(&[connection]),
+        |network, connections| {
+            assert!(network.same_connection(&selected));
+            assert_eq!(connections, &[connection]);
+            Ok(connections.iter().all(|connection| connection.local == wifi_address))
+        },
+        &mut |status| states.push(status.to_owned()),
+    ).await?;
+    assert_eq!(states, ["Auto-spoof skipped. The sign-in did not use the selected adapter"]);
+    assert!(spoof::saved_networks(&store)?.is_empty());
+    Ok(())
 }
 
 #[tokio::test(start_paused = true)]

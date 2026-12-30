@@ -33,10 +33,10 @@ The original `pollub-wlan-autoconnect USERNAME PASSWORD` invocation still works 
 
 Connect to the campus network first. Choose a connected Ethernet or Wi-Fi device under **Config → Spoof adapter** or from **Spoof random**. The app shows the adapter and its connected network so you can distinguish interfaces such as `eth0` and `wlan0`. It saves each original setting locally so **Spoof reset** can restore it after a restart. Changing the address briefly interrupts the selected connection.
 
-**Config → Auto-spoof** is off by default. It uses the selected adapter and network. Each successful portal login starts the delay. When the delay ends, the app verifies the selected connection is still active, applies a new private MAC address, and signs in again after the adapter reconnects. Turning Auto-spoof off or selecting a different adapter cancels the pending timer. **Config → Delay** accepts whole seconds and defaults to 10,800 (three hours). Enter **0** to restore the default. Delay changes apply when the next timer starts.
+**Config → Auto-spoof** is off by default. A successful portal login starts the delay only when the app can verify that the login used the selected adapter. At the end of the delay, the app checks the route and selected network again, applies a new private MAC address, and signs in after the adapter reconnects. Turning Auto-spoof off or selecting a different adapter cancels the pending timer. **Config → Delay** accepts whole seconds and defaults to 10,800 (three hours). Enter **0** to restore the default. Delay changes apply when the next timer starts.
 
 | Platform | Requirements |
 | --- | --- |
 | Windows | Run as administrator with a driver that exposes a Network Address setting. The override applies at adapter level until reset. A Windows autostart session needs the same permissions to change it. |
-| Linux | NetworkManager, `nmcli`, and permission to edit and reactivate the selected Ethernet or Wi-Fi profile. |
+| Linux | NetworkManager, `nmcli`, and permission to edit and reactivate the selected Ethernet or Wi-Fi profile. Auto-spoof also needs `ip` from iproute2 to verify the route. |
 | macOS | Use **Private Wi-Fi Address** in Wi-Fi settings. macOS manages its own rotation schedule. |

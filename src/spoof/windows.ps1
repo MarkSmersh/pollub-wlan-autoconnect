@@ -26,13 +26,27 @@ try {
         exit 0
     }
 
+    $target = @($adapters | Where-Object { $_.InterfaceGuid -eq $env:POLLUB_WIFI_INTERFACE })
+    if ($target.Count -ne 1) { throw 'The selected network adapter is unavailable' }
+    $adapter = $target[0]
+
+    if ($operation -eq 'route') {
+        $owners = @(Get-NetIPAddress -IPAddress $env:POLLUB_ROUTE_LOCAL -ErrorAction SilentlyContinue |
+            Select-Object -ExpandProperty InterfaceIndex -Unique)
+        if ($owners.Count -ne 1 -or $owners[0] -ne $adapter.InterfaceIndex) {
+            'false'
+            exit 0
+        }
+        $routes = @(Find-NetRoute -RemoteIPAddress $env:POLLUB_ROUTE_REMOTE -LocalIPAddress $env:POLLUB_ROUTE_LOCAL |
+            Select-Object -ExpandProperty InterfaceIndex -Unique)
+        ConvertTo-Json -InputObject ($routes.Count -eq 1 -and $routes[0] -eq $adapter.InterfaceIndex) -Compress
+        exit 0
+    }
+
     $principal = [Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent())
     if (!$principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
         throw 'Run the app as administrator to change the network adapter address'
     }
-    $target = @($adapters | Where-Object { $_.InterfaceGuid -eq $env:POLLUB_WIFI_INTERFACE })
-    if ($target.Count -ne 1) { throw 'The selected network adapter is unavailable' }
-    $adapter = $target[0]
     $name = [WildcardPattern]::Escape((Get-NetAdapter -InterfaceIndex $adapter.InterfaceIndex).Name)
     $arguments = @{ Name = $name; RegistryKeyword = 'NetworkAddress' }
     $property = Get-NetAdapterAdvancedProperty @arguments -AllProperties -ErrorAction SilentlyContinue

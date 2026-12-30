@@ -1,8 +1,9 @@
 use std::process::Command;
 
 use anyhow::{bail, Context, Result};
+use serde::{de::DeserializeOwned, Deserialize};
 
-use super::{AdapterKind, Network};
+use super::{AdapterKind, ConnectionAddresses, IpAddr, Network};
 
 fn nmcli(args: &[&str]) -> Result<String> {
     let output = Command::new("nmcli")
@@ -53,6 +54,51 @@ fn mac_setting(network: &Network) -> &'static str {
     }
 }
 
+#[derive(Deserialize)]
+struct Address {
+    local: IpAddr,
+}
+
+#[derive(Deserialize)]
+struct InterfaceAddresses {
+    ifname: String,
+    #[serde(default)]
+    addr_info: Vec<Address>,
+}
+
+#[derive(Deserialize)]
+struct Route {
+    dev: String,
+}
+
+pub fn connection_uses_adapter(network: &Network, connection: &ConnectionAddresses) -> Result<bool> {
+    let interfaces: Vec<InterfaceAddresses> = ip_json(&["-j", "address", "show"])?;
+    if !source_belongs_to(&interfaces, &network.interface, connection.local) {
+        return Ok(false);
+    }
+
+    let remote = connection.remote.to_string();
+    let local = connection.local.to_string();
+    let routes: Vec<Route> = ip_json(&["-j", "route", "get", &remote, "from", &local])?;
+    Ok(matches!(&routes[..], [route] if route.dev == network.interface))
+}
+
+fn source_belongs_to(interfaces: &[InterfaceAddresses], interface: &str, source: IpAddr) -> bool {
+    let mut owners = interfaces.iter().filter(|entry| {
+        entry.addr_info.iter().any(|address| address.local.to_canonical() == source)
+    });
+    owners.next().is_some_and(|owner| owner.ifname == interface) && owners.next().is_none()
+}
+
+fn ip_json<T: DeserializeOwned>(args: &[&str]) -> Result<T> {
+    let output = Command::new("ip").args(args).output()
+        .context("Checking the portal route requires iproute2")?;
+    if !output.status.success() {
+        bail!("Could not verify the portal route: {}", String::from_utf8_lossy(&output.stderr).trim());
+    }
+    serde_json::from_slice(&output.stdout).context("Could not read the portal route")
+}
+
 pub fn read_setting(network: &Network) -> Result<String> {
     nmcli(&["--get-values", mac_setting(network), "--escape", "no",
         "connection", "show", "uuid", &network.profile])
@@ -97,5 +143,21 @@ mod tests {
         assert_eq!(mac_setting(&adapters[0]), "802-3-ethernet.cloned-mac-address");
         assert_eq!(adapters[1].interface, "wlan0");
         assert_eq!(mac_setting(&adapters[1]), "802-11-wireless.cloned-mac-address");
+    }
+
+    #[test]
+    fn source_address_must_belong_to_only_the_selected_interface() -> Result<()> {
+        let mut interfaces: Vec<InterfaceAddresses> = serde_json::from_str(r#"[
+            {"ifname":"eth0","addr_info":[{"local":"192.0.2.10"}]},
+            {"ifname":"wlan0","addr_info":[{"local":"192.0.2.20"}]}
+        ]"#)?;
+        let ethernet = "192.0.2.10".parse()?;
+        let wifi = "192.0.2.20".parse()?;
+        assert!(!source_belongs_to(&interfaces, "wlan0", ethernet));
+        assert!(source_belongs_to(&interfaces, "wlan0", wifi));
+
+        interfaces[0].addr_info.push(Address { local: wifi });
+        assert!(!source_belongs_to(&interfaces, "wlan0", wifi));
+        Ok(())
     }
 }

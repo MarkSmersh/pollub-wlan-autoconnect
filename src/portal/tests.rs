@@ -274,7 +274,7 @@ async fn successful_login_on_another_adapter_does_not_start_auto_spoof() -> Resu
     store.save(&settings)?;
 
     let ethernet_address = "192.0.2.10".parse()?;
-    let wifi_address = "192.0.2.20".parse()?;
+    let wifi_address: std::net::IpAddr = "192.0.2.20".parse()?;
     let connection = ConnectionAddresses {
         local: ethernet_address,
         remote: "192.0.2.1".parse()?,

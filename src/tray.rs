@@ -11,10 +11,10 @@ fn build() -> Result<(TrayIcon, MenuId)> {
 
     // Draw a small Wi-Fi glyph for the native tray or menu bar.
     let mut rgba = Vec::new();
-    for y in 0..24 {
-        for x in 0..24 {
-            let dx = f32::from(x as i16) - 11.5;
-            let dy = f32::from(y as i16) - 18.0;
+    for y in 0_i16..24 {
+        for x in 0_i16..24 {
+            let dx = f32::from(x) - 11.5;
+            let dy = f32::from(y) - 18.0;
             let radius = dx.hypot(dy);
             let visible = radius < 2.0
                 || (dy < -dx.abs() * 0.9
@@ -51,7 +51,7 @@ pub fn run(ready: impl FnOnce(), finished: impl Fn() -> bool) -> Result<()> {
 
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 pub fn run(ready: impl FnOnce(), finished: impl Fn() -> bool) -> Result<()> {
-    use std::time::{Duration, Instant};
+    use std::{sync::Arc, time::{Duration, Instant}};
     use winit::{
         application::ApplicationHandler,
         event::{StartCause, WindowEvent},
@@ -66,7 +66,7 @@ pub fn run(ready: impl FnOnce(), finished: impl Fn() -> bool) -> Result<()> {
         error: Option<anyhow::Error>,
     }
 
-    impl<R: FnOnce(), F: Fn() -> bool> ApplicationHandler for App<R, F> {
+    impl<R: FnOnce(), F: Fn() -> bool> ApplicationHandler<MenuEvent> for App<R, F> {
         fn new_events(&mut self, event_loop: &ActiveEventLoop, cause: StartCause) {
             if cause == StartCause::Init {
                 match build() {
@@ -88,12 +88,17 @@ pub fn run(ready: impl FnOnce(), finished: impl Fn() -> bool) -> Result<()> {
 
         fn window_event(&mut self, _: &ActiveEventLoop, _: WindowId, _: WindowEvent) {}
 
-        fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        fn user_event(&mut self, event_loop: &ActiveEventLoop, event: MenuEvent) {
             if let Some((_, quit)) = &self.tray {
-                let quit_clicked = MenuEvent::receiver().try_iter().any(|event| &event.id == quit);
-                if quit_clicked || (self.finished)() {
+                if &event.id == quit {
                     event_loop.exit();
                 }
+            }
+        }
+
+        fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+            if (self.finished)() {
+                event_loop.exit();
             }
             event_loop.set_control_flow(ControlFlow::WaitUntil(
                 Instant::now() + Duration::from_millis(500),
@@ -101,20 +106,28 @@ pub fn run(ready: impl FnOnce(), finished: impl Fn() -> bool) -> Result<()> {
         }
     }
 
-    let mut builder = EventLoop::builder();
+    let builder = EventLoop::<MenuEvent>::with_user_event();
     #[cfg(target_os = "macos")]
-    {
+    let builder = {
+        let mut builder = builder;
         use winit::platform::macos::{ActivationPolicy, EventLoopBuilderExtMacOS};
         builder.with_activation_policy(ActivationPolicy::Accessory);
         builder.with_activate_ignoring_other_apps(false);
-    }
-    let event_loop = builder.build()?;
+        builder
+    };
+    let event_loop = { builder }.build()?;
+    let proxy = event_loop.create_proxy();
+    let previous_handler = MenuEvent::set_event_handler(Some(Arc::new(move |event| {
+        let _ = proxy.send_event(event);
+    })));
     let mut app = App {
         ready: Some(ready),
         finished,
         tray: None,
         error: None,
     };
-    event_loop.run_app(&mut app)?;
+    let result = event_loop.run_app(&mut app);
+    MenuEvent::set_event_handler(previous_handler);
+    result?;
     app.error.map_or(Ok(()), Err)
 }

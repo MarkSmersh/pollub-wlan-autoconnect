@@ -37,7 +37,7 @@ fn start(store: &Store) -> Result<()> {
         match prompt("> ")?.as_deref() {
             Some("1") => {
                 let _lock = store.lock()?;
-                store.load()?.saved_credentials()?
+                store.load()?.credentials_for(username)?
             }
             Some("2") => credentials()?,
             _ => return Ok(()),

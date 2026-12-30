@@ -155,12 +155,19 @@ impl Settings {
     pub fn saved_credentials(&self) -> Result<Credentials> {
         let username = self.accounts.first().filter(|_| self.remember_accounts)
             .context("Choose a saved account in Accounts first")?;
+        self.credentials_for(username)
+    }
+
+    pub fn credentials_for(&self, username: &str) -> Result<Credentials> {
+        if !self.remember_accounts || !self.accounts.iter().any(|name| name == username) {
+            bail!("The account is no longer saved");
+        }
         let password = Entry::new(APP_ID, username)?
             .get_password()
             .map_err(|_| anyhow::anyhow!(
                 "Could not read the selected password. Unlock your system credential store or update the account"
             ))?;
-        Ok(Credentials { username: username.clone(), password })
+        Ok(Credentials { username: username.to_owned(), password })
     }
 }
 

@@ -16,7 +16,22 @@ pub async fn connect(
 ) -> Result<()> {
     let client = Client::builder()
         .timeout(Duration::from_secs(15))
-        .redirect(reqwest::redirect::Policy::none())
+        .redirect(reqwest::redirect::Policy::custom(|redirect| {
+            if redirect.previous().len() >= 10 {
+                return redirect.error("Too many campus portal redirects");
+            }
+            if redirect.previous().first().is_some_and(|url| {
+                url.host_str() == redirect.url().host_str()
+                    && (url.origin() == redirect.url().origin()
+                        || (redirect.url().scheme() == "https"
+                            && redirect.url().port_or_known_default() == Some(443)))
+            }) {
+                redirect.follow()
+            } else {
+                // A 307 or 308 can resend the login form to the redirect destination.
+                redirect.stop()
+            }
+        }))
         .build()?;
     let form = [
         ("fields[username]", credentials.username.as_str()),

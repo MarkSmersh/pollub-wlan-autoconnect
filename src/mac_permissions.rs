@@ -115,8 +115,7 @@ mod windows {
     use super::*;
 
     const CANCELED_MAC_ACTION: u32 = 3;
-    const ADMIN_REQUIRED: &str =
-        "MAC address could not be changed because administrator privileges were not granted.";
+    const ADMIN_REQUIRED: &str = "Administrator access denied. MAC change failed.";
 
     #[derive(Deserialize, Serialize)]
     struct Request {

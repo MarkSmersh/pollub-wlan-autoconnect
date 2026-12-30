@@ -55,7 +55,7 @@ try {
 
     $principal = [Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent())
     if (!$principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
-        throw 'MAC address could not be changed because administrator privileges were not granted.'
+        throw 'Administrator access denied. MAC change failed.'
     }
 
     $value = $env:POLLUB_WIFI_VALUE -replace '[:-]', ''

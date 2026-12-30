@@ -177,6 +177,10 @@ impl Settings {
         self.spoof_adapter.as_ref().filter(|_| self.auto_spoof)
     }
 
+    pub fn auto_spoof_enabled_on(&self, network: &Network) -> bool {
+        self.auto_target().is_some_and(|target| target.same_connection(network))
+    }
+
     pub fn spoof_delay_seconds(&self) -> u32 {
         match self.spoof_delay_seconds {
             0 => DEFAULT_DELAY_SECONDS,

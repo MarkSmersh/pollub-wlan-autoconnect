@@ -3,6 +3,7 @@ use std::io::{self, IsTerminal, Write};
 use anyhow::{bail, Result};
 
 use crate::{
+    mac_permissions::{self, MacAction},
     session::{self, Session},
     settings::{self, Credentials, Store},
     spoof,
@@ -11,8 +12,15 @@ use crate::{
 mod interactive;
 
 pub fn run(store: &Store) -> Result<()> {
+    run_with_notice(store, None)
+}
+
+pub fn run_with_notice(store: &Store, startup_notice: Option<String>) -> Result<()> {
     if io::stdin().is_terminal() && io::stdout().is_terminal() {
-        return interactive::run(store);
+        return interactive::run(store, startup_notice);
+    }
+    if let Some(message) = startup_notice {
+        eprintln!("{message}");
     }
 
     loop {
@@ -20,6 +28,9 @@ pub fn run(store: &Store) -> Result<()> {
         let status = session::status(store);
         if !status.is_empty() {
             println!("Last login status: {status}");
+        }
+        if let Some(seconds) = session::auto_spoof_seconds(store) {
+            println!("Next MAC change in {seconds} seconds");
         }
         let result = match prompt("> ")?.as_deref() {
             Some("1") => start(store),
@@ -45,8 +56,7 @@ fn spoof_random(store: &Store) -> Result<()> {
         return Ok(());
     };
     if prompt(&format!("Change the MAC address on {}? This will briefly disconnect it. [y/N] ", network.label()))?.as_deref() == Some("y") {
-        spoof::select(store, network.clone())?;
-        spoof::randomize(store, &network)?;
+        mac_permissions::mac_action(store, MacAction::Random(network))?;
         println!("Random MAC address applied.");
     }
     Ok(())
@@ -68,7 +78,7 @@ fn spoof_reset(store: &Store) -> Result<()> {
     let network = choose_adapter(&backups, preferred)?;
     if let Some(network) = network {
         if prompt(&format!("Restore the MAC setting on {} and turn off auto-spoof? [y/N] ", network.label()))?.as_deref() == Some("y") {
-            spoof::reset(store, network)?;
+            mac_permissions::mac_action(store, MacAction::Reset(network.clone()))?;
             println!("Previous MAC setting restored. Auto-spoof is off.");
         }
     }
@@ -182,7 +192,7 @@ fn config(store: &Store) -> Result<()> {
                     return Ok(());
                 };
                 if prompt(&format!("Enable auto-spoof for {}? [y/N] ", network.label()))?.as_deref() == Some("y") {
-                    spoof::set_auto(store, Some(network))?;
+                    mac_permissions::mac_action(store, MacAction::EnableAuto(network))?;
                     println!("Auto-spoof is on.");
                 }
             }

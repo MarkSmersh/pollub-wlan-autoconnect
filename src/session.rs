@@ -5,7 +5,7 @@ use std::{
     process::{Child, Command, Stdio},
     sync::atomic::{AtomicBool, Ordering},
     thread,
-    time::Duration,
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use anyhow::{bail, Context, Result};
@@ -21,6 +21,33 @@ pub struct Session<'a> {
     _lease: File,
 }
 
+const AUTO_SPOOF_DEADLINE: &str = "auto-spoof-deadline";
+
+pub struct AutoSpoofCountdown<'a>(&'a Store);
+
+impl<'a> AutoSpoofCountdown<'a> {
+    pub fn start(store: &'a Store, duration: Duration) -> Result<Self> {
+        let deadline = (SystemTime::now() + duration).duration_since(UNIX_EPOCH)?;
+        store.write(AUTO_SPOOF_DEADLINE, deadline.as_millis().to_string().as_bytes())?;
+        Ok(Self(store))
+    }
+}
+
+impl Drop for AutoSpoofCountdown<'_> {
+    fn drop(&mut self) {
+        let _ = remove_if_exists(&self.0.dir.join(AUTO_SPOOF_DEADLINE));
+    }
+}
+
+pub fn auto_spoof_seconds(store: &Store) -> Option<u64> {
+    if !is_running(store).ok()? {
+        return None;
+    }
+    let deadline: u128 = fs::read_to_string(store.dir.join(AUTO_SPOOF_DEADLINE)).ok()?.parse().ok()?;
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).ok()?.as_millis();
+    u64::try_from(deadline.saturating_sub(now).div_ceil(1000)).ok()
+}
+
 impl<'a> Session<'a> {
     pub fn begin(store: &'a Store) -> Result<Self> {
         let _lock = store.lock()?;
@@ -31,6 +58,7 @@ impl<'a> Session<'a> {
             Err(TryLockError::Error(error)) => return Err(error.into()),
         }
         remove_if_exists(&store.dir.join("stop"))?;
+        remove_if_exists(&store.dir.join(AUTO_SPOOF_DEADLINE))?;
         Ok(Self { store, _lease: lease })
     }
 
@@ -161,6 +189,12 @@ fn launch_interface() -> Result<Child> {
 
 #[cfg(windows)]
 pub fn run_console_interface(store: &Store) -> Result<()> {
+    let _console = bind_current_console()?;
+    crate::mac_permissions::run_interface(store)
+}
+
+#[cfg(windows)]
+pub fn bind_current_console() -> Result<(File, File)> {
     use std::{fs::OpenOptions, os::windows::io::AsRawHandle};
     use windows_sys::Win32::System::Console::{
         SetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE,
@@ -179,8 +213,7 @@ pub fn run_console_interface(store: &Store) -> Result<()> {
             return Err(io::Error::last_os_error().into());
         }
     }
-    let _window = lock_interface(store)?;
-    crate::tui::run(store)
+    Ok((input, output))
 }
 
 #[cfg(target_os = "linux")]
@@ -271,6 +304,22 @@ pub fn hide_console(command: &mut Command) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn countdown_is_visible_only_during_a_live_session_and_is_cleared_on_drop() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let store = Store { dir: directory.path().into() };
+        store.write(AUTO_SPOOF_DEADLINE, b"9999999999999")?;
+        assert_eq!(auto_spoof_seconds(&store), None);
+
+        let _session = Session::begin(&store)?;
+        assert!(!store.dir.join(AUTO_SPOOF_DEADLINE).exists());
+        let countdown = AutoSpoofCountdown::start(&store, Duration::from_secs(30))?;
+        assert!(auto_spoof_seconds(&store).is_some_and(|seconds| seconds > 0 && seconds <= 30));
+        drop(countdown);
+        assert_eq!(auto_spoof_seconds(&store), None);
+        Ok(())
+    }
 
     #[test]
     fn interface_lock_releases_when_window_closes() -> Result<()> {

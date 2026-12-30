@@ -41,7 +41,7 @@ pub struct Network {
     kind: AdapterKind,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct ConnectionAddresses {
     pub local: IpAddr,
     pub remote: IpAddr,

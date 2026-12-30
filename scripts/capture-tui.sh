@@ -67,7 +67,8 @@ sleep 0.4
 capture config
 exec 9>"$settings/session.lock"
 flock -n 9
-printf '%s' "$(( $(date +%s%3N) + 10800000 ))" >"$settings/auto-spoof-deadline"
+printf '%s' 'Registered. Auto-spoof timer running' >"$settings/status.txt"
+printf '%s' "$(( $(date +%s%3N) + 42000 ))" >"$settings/auto-spoof-deadline"
 xdotool key 4
 sleep 1
 capture spoof

@@ -121,7 +121,7 @@ async fn after_login(
     spoof::check_network(target)?;
 
     let delay = settings.spoof_delay_seconds();
-    status(&format!("Registered. Auto-spoof in {delay} seconds"));
+    status("Registered. Auto-spoof timer running");
     let delay = Duration::from_secs(delay.into());
     let due = {
         let _countdown = AutoSpoofCountdown::start(store, delay)?;

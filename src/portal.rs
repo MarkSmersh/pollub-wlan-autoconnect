@@ -9,6 +9,8 @@ use reqwest::{header, Client, Method, Response, StatusCode, Url};
 use tokio::time::Instant;
 
 use crate::{
+    mac_permissions::{self, MacAction},
+    session::AutoSpoofCountdown,
     settings::{Credentials, Store},
     spoof::{self, ConnectionAddresses, Network},
 };
@@ -120,11 +122,18 @@ async fn after_login(
 
     let delay = settings.spoof_delay_seconds();
     status(&format!("Registered. Auto-spoof in {delay} seconds"));
-    if !wait_for_auto_spoof(store, target, Duration::from_secs(delay.into())).await? {
+    let delay = Duration::from_secs(delay.into());
+    let due = {
+        let _countdown = AutoSpoofCountdown::start(store, delay)?;
+        wait_for_auto_spoof(store, target, delay).await?
+    };
+    if !due {
         status("Auto-spoof settings changed. Resuming sign-in checks");
     } else if !uses_adapter(target, connections)? {
         status("Auto-spoof skipped. The route to the portal changed");
-    } else if spoof::randomize_if_enabled(store, target)? {
+    } else if store.load()?.auto_spoof_enabled_on(target)
+        && mac_permissions::mac_action(store, MacAction::Automatic(target.clone(), connections.to_vec()))?
+    {
         status("Adapter address changed. Signing in again after reconnecting");
     }
     Ok(())

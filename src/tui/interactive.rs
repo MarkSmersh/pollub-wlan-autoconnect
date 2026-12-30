@@ -18,6 +18,7 @@ use crossterm::{
 };
 
 use crate::{
+    mac_permissions::{self, MacAction},
     session::{self, Session},
     settings::{self, Credentials, Settings, Store},
     spoof::{self, Network},
@@ -41,8 +42,11 @@ const CONFIG_FIELDS: [&str; 6] = [
     "Spoof adapter",
 ];
 
-pub(super) fn run(store: &Store) -> Result<()> {
+pub(super) fn run(store: &Store, startup_notice: Option<String>) -> Result<()> {
     let mut app = App::new(store)?;
+    if let Some(message) = startup_notice {
+        app.notify(message, true);
+    }
     let mut terminal = ratatui::try_init()?;
     let result: Result<()> = (|| {
         execute!(stdout(), EnableBracketedPaste)?;
@@ -172,6 +176,7 @@ struct App<'a> {
     rows: [usize; Page::ALL.len()],
     running: bool,
     status: String,
+    auto_spoof_seconds: Option<u64>,
     dialog: Option<Dialog>,
     notice: Option<Notice>,
     task: Option<Task>,
@@ -197,6 +202,7 @@ impl<'a> App<'a> {
             rows: [0; Page::ALL.len()],
             running: false,
             status: String::new(),
+            auto_spoof_seconds: None,
             dialog: None,
             notice: None,
             task: None,
@@ -223,6 +229,7 @@ impl<'a> App<'a> {
     fn refresh_session(&mut self) {
         self.status = session::status(self.store);
         self.running = self.login.is_some() || session::is_running(self.store).unwrap_or(false);
+        self.auto_spoof_seconds = session::auto_spoof_seconds(self.store);
     }
 
     fn refresh_settings(&mut self) -> Result<()> {
@@ -515,17 +522,20 @@ impl<'a> App<'a> {
                 notice("Account removed")
             }),
             ConfirmAction::SetAuto(network) => self.task("Updating Auto-spoof", move |store| {
-                let enabled = network.is_some();
-                spoof::set_auto(store, network)?;
-                notice(if enabled { "Auto-spoof enabled" } else { "Auto-spoof disabled" })
+                if let Some(network) = network {
+                    mac_permissions::mac_action(store, MacAction::EnableAuto(network))?;
+                    notice("Auto-spoof enabled")
+                } else {
+                    spoof::set_auto(store, None)?;
+                    notice("Auto-spoof disabled")
+                }
             }),
             ConfirmAction::Rotate(network) => self.task("Changing the MAC address", move |store| {
-                spoof::select(store, network.clone())?;
-                spoof::randomize(store, &network)?;
+                mac_permissions::mac_action(store, MacAction::Random(network))?;
                 notice("Random MAC address applied")
             }),
             ConfirmAction::Restore(network) => self.task("Restoring the MAC address", move |store| {
-                spoof::reset(store, &network)?;
+                mac_permissions::mac_action(store, MacAction::Reset(network))?;
                 notice("Saved MAC setting restored and Auto-spoof disabled")
             }),
         }

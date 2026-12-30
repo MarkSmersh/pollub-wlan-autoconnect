@@ -1,0 +1,72 @@
+name: Terminal build and screenshots
+
+on:
+  push:
+    branches: [codex/ratatui-build]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build Windows x64 release
+        run: cargo build --release --target x86_64-pc-windows-msvc
+      - name: Check redirected input and command-line help
+        shell: pwsh
+        run: |
+          $exe = 'target/x86_64-pc-windows-msvc/release/pollub-wlan-autoconnect.exe'
+          & $exe --help
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $menu = ('3', '0', '0' | & $exe) -join "`n"
+          if ($LASTEXITCODE -ne 0 -or $menu -notmatch '6\. Spoof adapter \[choose\]') {
+            throw "The redirected menu did not open.`n$menu"
+          }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-executable
+          path: target/x86_64-pc-windows-msvc/release/pollub-wlan-autoconnect.exe
+          if-no-files-found: error
+
+  screenshots:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and capture the UI
+        run: |
+          cargo build
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends xvfb xauth xterm xdotool imagemagick fonts-dejavu-core
+          xvfb-run -a --server-args="-screen 0 1600x1000x24" \
+            bash scripts/capture-tui.sh target/debug/pollub-wlan-autoconnect "$RUNNER_TEMP/tui-screenshots"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tui-screenshots
+          path: ${{ runner.temp }}/tui-screenshots/*.png
+          if-no-files-found: error
+
+  publish:
+    needs: [windows, screenshots]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-executable
+          path: downloads
+      - uses: actions/download-artifact@v4
+        with:
+          name: tui-screenshots
+          path: screenshots
+      - name: Publish the executable and screen captures on this branch
+        run: |
+          sha256sum downloads/pollub-wlan-autoconnect.exe
+          git add -- downloads/pollub-wlan-autoconnect.exe screenshots/*.png
+          if git diff --cached --quiet; then exit 0; fi
+          git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' commit -m 'Publish Windows build and TUI screenshots'
+          git push origin HEAD:refs/heads/codex/ratatui-build

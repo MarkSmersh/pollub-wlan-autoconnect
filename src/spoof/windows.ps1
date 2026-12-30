@@ -43,10 +43,6 @@ try {
         exit 0
     }
 
-    $principal = [Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent())
-    if (!$principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
-        throw 'Run the app as administrator to change the network adapter address'
-    }
     $name = [WildcardPattern]::Escape((Get-NetAdapter -InterfaceIndex $adapter.InterfaceIndex).Name)
     $arguments = @{ Name = $name; RegistryKeyword = 'NetworkAddress' }
     $property = Get-NetAdapterAdvancedProperty @arguments -AllProperties -ErrorAction SilentlyContinue
@@ -55,6 +51,11 @@ try {
     if ($operation -eq 'read') {
         [string]($property.RegistryValue | Select-Object -First 1)
         exit 0
+    }
+
+    $principal = [Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent())
+    if (!$principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+        throw 'Administrator access denied. MAC change failed.'
     }
 
     $value = $env:POLLUB_WIFI_VALUE -replace '[:-]', ''

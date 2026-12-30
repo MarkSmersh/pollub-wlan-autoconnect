@@ -1,4 +1,4 @@
-use std::{env, path::PathBuf, process::Command};
+use std::{ffi::OsString, io, os::windows::ffi::OsStringExt, path::PathBuf, process::Command};
 
 use anyhow::{bail, Context, Result};
 
@@ -10,8 +10,20 @@ fn query(
     setting: &str,
     route: Option<&ConnectionAddresses>,
 ) -> Result<String> {
-    let system_root = env::var_os("SystemRoot").context("Could not locate the Windows system directory")?;
-    let powershell = PathBuf::from(system_root).join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
+    let mut buffer = [0_u16; 260];
+    // GetSystemDirectoryW fills this buffer with Windows' trusted system directory.
+    let size = unsafe {
+        windows_sys::Win32::System::SystemInformation::GetSystemDirectoryW(
+            buffer.as_mut_ptr(), buffer.len() as u32,
+        )
+    } as usize;
+    if size == 0 {
+        return Err(io::Error::last_os_error()).context("Could not locate the Windows system directory");
+    }
+    if size >= buffer.len() {
+        bail!("The Windows system directory path is too long");
+    }
+    let powershell = PathBuf::from(OsString::from_wide(&buffer[..size])).join(r"WindowsPowerShell\v1.0\powershell.exe");
     let mut command = Command::new(powershell);
     command
         .args(["-NoLogo", "-NoProfile", "-NonInteractive", "-Command"])

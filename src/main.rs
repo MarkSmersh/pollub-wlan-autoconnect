@@ -1,3 +1,4 @@
+mod mac_permissions;
 mod portal;
 mod session;
 mod settings;
@@ -31,15 +32,19 @@ fn run() -> Result<()> {
 
     let store = Store::open()?;
     match args.as_slice() {
-        [] => {
-            let _window = session::lock_interface(&store)?;
-            tui::run(&store)
-        }
+        [] => mac_permissions::run_interface(&store),
         #[cfg(windows)]
         [option] if option == "--tray-open" => session::run_console_interface(&store),
+        #[cfg(windows)]
+        [option] if option == "--administrator-ui" => mac_permissions::run_administrator_interface(&store),
+        #[cfg(windows)]
+        [option, payload] if option == "--administrator-mac" => mac_permissions::run_administrator_action(&store, payload),
         [option] if option == "--status" => {
             let status = session::status(&store);
             println!("{}", if status.is_empty() { "No login status yet" } else { &status });
+            if let Some(seconds) = session::auto_spoof_seconds(&store) {
+                println!("Next MAC change in {seconds} seconds");
+            }
             Ok(())
         }
         [option] if option == "--stop" => {
@@ -59,7 +64,14 @@ fn run() -> Result<()> {
 }
 
 #[cfg(windows)]
-fn autostart(_: &Store) -> Result<()> {
+fn autostart(store: &Store) -> Result<()> {
+    if store.load()?.auto_spoof && !session::is_running(store)? {
+        match mac_permissions::start_administrator_login() {
+            Ok(true) => return Ok(()),
+            Ok(false) => (),
+            Err(error) => eprintln!("{error:#}"),
+        }
+    }
     let mut command = std::process::Command::new(env::current_exe()?);
     command.arg("--login-session")
         .stdin(std::process::Stdio::null())
